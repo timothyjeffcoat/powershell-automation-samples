@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 <#
 .SYNOPSIS
     Creates user accounts from an HR new-hire csv.
@@ -34,7 +36,7 @@ function Write-OnboardingLog {
     $logMessage = "$timestamp [$Level] $Message"
     Write-Information $logMessage -InformationAction Continue
     if ($script:WriteToLogFile) {
-        Add-Content -LiteralPath $script:LogFilePath -Value $logMessage
+        Add-Content -LiteralPath $script:LogFilePath -Value $logMessage -Encoding utf8
     }
 }
 
@@ -155,7 +157,7 @@ for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
             Username   = $username
             Email      = "$username@example.gov"
             Department = $row.Department.Trim()
-            Title      = $row.Title
+            Title      = ([string]$row.Title).Trim()
             StartDate  = $row.StartDate.Trim()
             Groups     = [string[]]$DepartmentGroups[$row.Department.Trim()]
         }
