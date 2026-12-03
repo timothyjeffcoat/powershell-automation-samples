@@ -105,6 +105,21 @@ Describe 'Onboarding module unit tests' {
         Test-Path -LiteralPath $script:LogDir | Should -BeFalse
     }
 
+    It 'counts prepared users as failed and keeps the directory when the write fails' {
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16', 'E002,James,Chen,IT,Technician,2026-11-16' |
+            Set-Content -LiteralPath $script:CsvPath
+        Mock Write-OnboardingDirectory -ModuleName Onboarding {
+            throw 'Synthetic disk failure'
+        }
+
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+
+        $summary.Created | Should -Be 0
+        $summary.Failed | Should -Be 2
+        (Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
+        Get-Content -LiteralPath $summary.LogPath -Raw | Should -Match 'Could not update directory .*Synthetic disk failure'
+    }
+
     It 'reports accurate created skipped and failed counts' {
         @(
             'EmployeeId,FirstName,LastName,Department,Title,StartDate'

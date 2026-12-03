@@ -174,6 +174,61 @@ function Get-OnboardingIdentityKey {
     return ($parts -join '|').ToLowerInvariant()
 }
 
+# Reads the directory JSON as an array of hashtables. A missing or empty file
+# is an empty directory; malformed JSON or a non-object root throws.
+function Read-OnboardingDirectory {
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DirectoryPath
+    )
+
+    if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Leaf)) {
+        return , @()
+    }
+    $directoryJson = Get-Content -LiteralPath $DirectoryPath -Raw
+    if ([string]::IsNullOrWhiteSpace($directoryJson)) {
+        return , @()
+    }
+
+    $parsedDirectory = ConvertFrom-Json -InputObject $directoryJson -AsHashtable
+    if ($null -eq $parsedDirectory) {
+        return , @()
+    } elseif ($parsedDirectory -is [array] -or $parsedDirectory -is [System.Collections.IDictionary]) {
+        return , @($parsedDirectory)
+    }
+    throw 'The directory JSON must contain a user object or an array of user objects.'
+}
+
+# Replaces the directory atomically: write a temp file beside it, then move it
+# over the original, so a failure part-way never leaves a truncated directory.
+# Callers have already asked ShouldProcess, so inner cmdlets do not prompt.
+function Write-OnboardingDirectory {
+    param(
+        [Parameter(Mandatory)]
+        [string]$DirectoryPath,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Users
+    )
+
+    $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $directoryParent = Split-Path -Parent $DirectoryPath
+        if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
+        }
+        $json = ConvertTo-Json -InputObject @($Users) -Depth 10
+        Set-Content -LiteralPath $temporaryPath -Value $json -Encoding utf8 -Confirm:$false
+        Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath) {
+            Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
+        }
+    }
+}
+
 function Test-OnboardingShouldProcess {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -223,22 +278,7 @@ function Invoke-Onboarding {
         New-Item -ItemType File -Path $logFilePath -Force -Confirm:$false | Out-Null
     }
 
-    $directoryUsers = @()
-    if (Test-Path -LiteralPath $DirectoryPath -PathType Leaf) {
-        $directoryJson = Get-Content -LiteralPath $DirectoryPath -Raw
-        if (-not [string]::IsNullOrWhiteSpace($directoryJson)) {
-            $parsedDirectory = ConvertFrom-Json -InputObject $directoryJson -AsHashtable
-            if ($null -eq $parsedDirectory) {
-                $directoryUsers = @()
-            } elseif ($parsedDirectory -is [array]) {
-                $directoryUsers = @($parsedDirectory)
-            } elseif ($parsedDirectory -is [System.Collections.IDictionary]) {
-                $directoryUsers = @($parsedDirectory)
-            } else {
-                throw 'The directory JSON must contain a user object or an array of user objects.'
-            }
-        }
-    }
+    $directoryUsers = Read-OnboardingDirectory -DirectoryPath $DirectoryPath
 
     $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -324,25 +364,13 @@ function Invoke-Onboarding {
 
     if ($pendingUsers.Count -gt 0) {
         if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add $($pendingUsers.Count) user(s) to directory") {
-            $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
             try {
-                $directoryParent = Split-Path -Parent $DirectoryPath
-                if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
-                    New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
-                }
-                $updatedDirectory = @($directoryUsers) + $pendingUsers.ToArray()
-                $updatedJson = ConvertTo-Json -InputObject $updatedDirectory -Depth 10
-                Set-Content -LiteralPath $temporaryPath -Value $updatedJson -Encoding utf8 -Confirm:$false
-                Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
+                Write-OnboardingDirectory -DirectoryPath $DirectoryPath -Users (@($directoryUsers) + $pendingUsers.ToArray())
                 $created = $pendingUsers.Count
                 Write-OnboardingLog -Message "Added $created user(s) to '$DirectoryPath'." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
             } catch {
                 $failed += $pendingUsers.Count
                 Write-OnboardingLog -Level 'ERROR' -Message "Could not update directory '$DirectoryPath': $($_.Exception.Message)" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
-            } finally {
-                if (Test-Path -LiteralPath $temporaryPath) {
-                    Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
-                }
             }
         } elseif ($WhatIfPreference) {
             $wouldCreate = $pendingUsers.Count
