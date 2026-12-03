@@ -2,20 +2,20 @@ Describe 'Onboarding tests' {
 BeforeAll {
 	$script:OnboardingScriptPath = Join-Path $PSScriptRoot '..\src\Onboarding.ps1'
 
-	function Set-TestCsv {
+	function Write-TestCsv {
 		param([string[]]$Rows)
 
 		$Rows | Set-Content -LiteralPath $script:CsvPath -Encoding utf8
 	}
 
 	function Invoke-OnboardingForTest {
-		param([switch]$WhatIf)
+		param([switch]$UseWhatIf)
 
 		& $script:OnboardingScriptPath `
 			-CsvPath $script:CsvPath `
 			-DirectoryPath $script:DirectoryPath `
 			-LogDir $script:LogDir `
-			-WhatIf:$WhatIf 6>$null
+			-WhatIf:$UseWhatIf 6>$null
 	}
 }
 
