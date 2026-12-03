@@ -15,9 +15,12 @@
 
         PSPlaceCloseBrace = @{
             Enable             = $true
-            NewLineAfter       = $true
             IgnoreOneLiners    = $true
             NoEmptyLineBefore  = $false
+
+            # Off deliberately: NewLineAfter rejects `} else {`, `} catch {`
+            # and `} finally {`, which are idiomatic PowerShell.
+            NewLineAfter       = $false
         }
 
         PSUseConsistentIndentation = @{

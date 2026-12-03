@@ -30,7 +30,7 @@ $DepartmentGroups = @{
 function Write-OnboardingLog {
     param(
         [string]$Message,
-        [ValidateSet('INFO','WARN','ERROR')][string]$Level = 'INFO'
+        [ValidateSet('INFO', 'WARN', 'ERROR')][string]$Level = 'INFO'
     )
     $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $logMessage = "$timestamp [$Level] $Message"
@@ -48,7 +48,7 @@ function Test-NewHireRow {
 
     if ($null -eq $Row) {
         $errors.Add('Row cannot be null.')
-        return ,$errors.ToArray()
+        return , $errors.ToArray()
     }
 
     foreach ($field in @('FirstName', 'LastName', 'Department', 'StartDate')) {
@@ -81,7 +81,7 @@ function Test-NewHireRow {
         }
     }
 
-    return ,$errors.ToArray()
+    return , $errors.ToArray()
 }
 
 function Get-AvailableUsername {
