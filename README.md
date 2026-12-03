@@ -30,8 +30,10 @@ Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
 Lint the scripts. Any analyzer finding causes the CI lint step to fail:
 
 ```powershell
-Invoke-ScriptAnalyzer -Path . -Recurse
+Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
 ```
+
+`PSScriptAnalyzerSettings.psd1` keeps the analyzer's default rules and adds the formatting rules, which are off by default: brace placement, four-space indentation, whitespace, and cmdlet casing. The `-Settings` argument is required because `Invoke-ScriptAnalyzer` does not discover the file on its own.
 
 Run the Pester tests from the project directory:
 

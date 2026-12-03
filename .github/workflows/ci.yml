@@ -23,7 +23,7 @@ jobs:
         shell: pwsh
         run: |
           Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force
-          $issues = Invoke-ScriptAnalyzer -Path . -Recurse
+          $issues = Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
           $issues | Format-Table
           if ($issues) { exit 1 }
 
