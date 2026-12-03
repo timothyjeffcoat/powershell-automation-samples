@@ -30,8 +30,10 @@ Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
 Lint the scripts. Any analyzer finding causes the CI lint step to fail:
 
 ```powershell
-Invoke-ScriptAnalyzer -Path ./src -Recurse
+Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
 ```
+
+`PSScriptAnalyzerSettings.psd1` keeps the analyzer's default rules and adds the formatting rules, which are off by default: brace placement, four-space indentation, whitespace, and cmdlet casing. The `-Settings` argument is required because `Invoke-ScriptAnalyzer` does not discover the file on its own.
 
 Run the Pester tests from the project directory:
 
@@ -41,4 +43,6 @@ Invoke-Pester ./tests -CI
 
 ## Continuous Integration
 
-The GitHub Actions workflow in `.github/workflows/ci.yml` runs on pushes and pull requests. On `windows-latest`, it installs PSScriptAnalyzer and Pester, lints the scripts, and runs the test suite. The workflow fails if lint findings are reported or any tests fail.
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs on pull requests and on pushes to `main`. On `windows-latest`, it installs pinned versions of PSScriptAnalyzer and Pester, lints every script in the repository, and runs the test suite. The workflow fails if lint findings are reported or any tests fail, and uploads `testResults.xml` as a build artifact.
+
+The script requires PowerShell 7 or later, declared via `#Requires` in `src/Onboarding.ps1`.

@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 <#
 .SYNOPSIS
     Creates user accounts from an HR new-hire csv.
@@ -28,13 +30,13 @@ $DepartmentGroups = @{
 function Write-OnboardingLog {
     param(
         [string]$Message,
-        [ValidateSet('INFO','WARN','ERROR')][string]$Level = 'INFO'
+        [ValidateSet('INFO', 'WARN', 'ERROR')][string]$Level = 'INFO'
     )
     $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $logMessage = "$timestamp [$Level] $Message"
     Write-Information $logMessage -InformationAction Continue
     if ($script:WriteToLogFile) {
-        Add-Content -LiteralPath $script:LogFilePath -Value $logMessage
+        Add-Content -LiteralPath $script:LogFilePath -Value $logMessage -Encoding utf8
     }
 }
 
@@ -46,7 +48,7 @@ function Test-NewHireRow {
 
     if ($null -eq $Row) {
         $errors.Add('Row cannot be null.')
-        return ,$errors.ToArray()
+        return , $errors.ToArray()
     }
 
     foreach ($field in @('FirstName', 'LastName', 'Department', 'StartDate')) {
@@ -79,7 +81,7 @@ function Test-NewHireRow {
         }
     }
 
-    return ,$errors.ToArray()
+    return , $errors.ToArray()
 }
 
 function Get-AvailableUsername {
@@ -155,7 +157,7 @@ for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
             Username   = $username
             Email      = "$username@example.gov"
             Department = $row.Department.Trim()
-            Title      = $row.Title
+            Title      = ([string]$row.Title).Trim()
             StartDate  = $row.StartDate.Trim()
             Groups     = [string[]]$DepartmentGroups[$row.Department.Trim()]
         }
