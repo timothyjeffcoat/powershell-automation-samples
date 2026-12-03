@@ -32,6 +32,8 @@ Describe 'Onboarding tests' {
             $startInfo.UseShellExecute = $false
             $startInfo.RedirectStandardOutput = $true
             $startInfo.RedirectStandardError = $true
+            # Hosted CI runners render formatted output with ANSI colour codes.
+            $startInfo.Environment['NO_COLOR'] = '1'
             $arguments = @(
                 '-NoProfile', '-NonInteractive', '-File', $script:OnboardingScriptPath,
                 '-CsvPath', $script:CsvPath,
@@ -51,10 +53,13 @@ Describe 'Onboarding tests' {
                     $process.Kill($true)
                     throw 'Onboarding.ps1 did not exit within 60 seconds.'
                 }
+                # Strip any remaining ANSI escape sequences so assertions do not
+                # depend on how the host renders colour.
+                $ansiPattern = '\x1B\[[0-9;?]*[A-Za-z]'
                 [PSCustomObject]@{
                     ExitCode = $process.ExitCode
-                    Output   = $standardOutput.GetAwaiter().GetResult()
-                    Error    = $standardError.GetAwaiter().GetResult()
+                    Output   = $standardOutput.GetAwaiter().GetResult() -replace $ansiPattern, ''
+                    Error    = $standardError.GetAwaiter().GetResult() -replace $ansiPattern, ''
                 }
             } finally {
                 $process.Dispose()
