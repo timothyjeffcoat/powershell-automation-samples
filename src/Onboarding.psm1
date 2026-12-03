@@ -1,3 +1,19 @@
+# Case-sensitive (char-keyed) map for letters that FormD normalization cannot
+# split into a base letter plus a combining mark.
+$script:Transliterations = [System.Collections.Generic.Dictionary[char, string]]::new()
+@{
+    0x00C6 = 'AE'; 0x00E6 = 'ae'  # AE ligature
+    0x00D0 = 'D'; 0x00F0 = 'd'    # Eth
+    0x00D8 = 'O'; 0x00F8 = 'o'    # O with stroke
+    0x00DE = 'TH'; 0x00FE = 'th'  # Thorn
+    0x00DF = 'ss'                 # Sharp s
+    0x0110 = 'D'; 0x0111 = 'd'    # D with stroke
+    0x0141 = 'L'; 0x0142 = 'l'    # L with stroke
+    0x0152 = 'OE'; 0x0153 = 'oe'  # OE ligature
+}.GetEnumerator() | ForEach-Object {
+    $script:Transliterations[[char][int]$_.Key] = $_.Value
+}
+
 function Write-OnboardingLog {
     param(
         [Parameter(Mandatory)]
@@ -92,7 +108,21 @@ function Get-AvailableUsername {
     )
 
     $rawUsername = $FirstName.Trim().Substring(0, 1) + $LastName.Trim()
-    $normalizedUsername = $rawUsername.Normalize([System.Text.NormalizationForm]::FormD)
+
+    # Letters with no Unicode decomposition would otherwise be stripped by the
+    # alphanumeric filter below ('Lukasz' with a stroked L would lose its initial).
+    # Code points keep this file ASCII.
+    $transliterated = [System.Text.StringBuilder]::new()
+    foreach ($character in $rawUsername.ToCharArray()) {
+        $replacement = $script:Transliterations[$character]
+        if ($null -ne $replacement) {
+            [void]$transliterated.Append($replacement)
+        } else {
+            [void]$transliterated.Append($character)
+        }
+    }
+
+    $normalizedUsername = $transliterated.ToString().Normalize([System.Text.NormalizationForm]::FormD)
     $withoutDiacritics = [regex]::Replace($normalizedUsername, '\p{Mn}', '')
     $baseUsername = [regex]::Replace($withoutDiacritics, '[^A-Za-z0-9]', '').ToLowerInvariant()
     if ([string]::IsNullOrWhiteSpace($baseUsername)) {

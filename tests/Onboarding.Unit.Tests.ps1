@@ -115,6 +115,21 @@ Describe 'Onboarding module unit tests' {
         $username | Should -Match '^[a-z0-9]+$'
     }
 
+    It 'transliterates <Description> instead of dropping it' -ForEach @(
+        @{ Description = 'L with stroke'; FirstName = [string][char]0x0141 + 'ukasz'; LastName = 'Nowak'; Expected = 'lnowak' }
+        @{ Description = 'O with stroke'; FirstName = 'Ole'; LastName = 'Bj' + [char]0x00F8 + 'rn'; Expected = 'objorn' }
+        @{ Description = 'AE ligature'; FirstName = 'Anna'; LastName = 'L' + [char]0x00E6 + 'rke'; Expected = 'alaerke' }
+        @{ Description = 'sharp s'; FirstName = 'Jan'; LastName = 'Wei' + [char]0x00DF; Expected = 'jweiss' }
+        @{ Description = 'thorn'; FirstName = [string][char]0x00DE + 'ora'; LastName = 'Jonsdottir'; Expected = 'thjonsdottir' }
+    ) {
+        $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        $username = Get-AvailableUsername -FirstName $FirstName -LastName $LastName -ExistingUsernames $existingUsernames
+
+        $username | Should -Be $Expected
+        $username | Should -Match '^[a-z0-9]+$'
+    }
+
     It 'keeps long usernames within 20 characters when adding collision counters' {
         $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         $baseUsername = ('a' + 'VeryVeryLongSurnameThatExceedsTheLimit').ToLowerInvariant().Substring(0, 20)
