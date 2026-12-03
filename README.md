@@ -22,14 +22,78 @@ Run the onboarding process:
 
 ## Backfill EmployeeIds
 
-Directory records created before `EmployeeId` existed are matched by name and start date, which cannot tell apart two people with the same name and start date. Give those records an `EmployeeId` so every match is exact. Create a CSV with `Username` and `EmployeeId` columns, preview it, then apply it:
+Directory records created before `EmployeeId` existed can only be matched by first name, last name, and start date, and that cannot tell apart two people who share all three. Giving those records an `EmployeeId` makes every match exact.
+
+You need a backfill when an onboarding log contains either warning:
+
+- `already onboarded: matched a directory record without an EmployeeId by name and start date`: the match worked, but it was a guess.
+- `skipped for review: ... the match is ambiguous`: the row was **not** onboarded. Backfill, then run onboarding again.
+
+### 1. Find the records without an `EmployeeId`
+
+```powershell
+Get-Content .\data\directory.json -Raw | ConvertFrom-Json |
+    Where-Object { -not $_.EmployeeId } |
+    Format-Table Username, FirstName, LastName, StartDate
+```
+
+### 2. Create the mapping file
+
+Export a starter file with one row per record, then fill in each `EmployeeId` from the HR system of record:
+
+```powershell
+Get-Content .\data\directory.json -Raw | ConvertFrom-Json |
+    Where-Object { -not $_.EmployeeId } |
+    Select-Object Username, @{ Name = 'EmployeeId'; Expression = { '' } } |
+    Export-Csv .\data\employee-ids.csv -NoTypeInformation
+```
+
+The finished file needs a `Username` and an `EmployeeId` on every row:
+
+```csv
+Username,EmployeeId
+mlopez,E001
+mlopez2,E555
+```
+
+Delete any row you cannot fill in yet: a blank `EmployeeId` counts as `Invalid`. `data/employee-ids.csv` is in `.gitignore` because it holds employee data.
+
+### 3. Preview
 
 ```powershell
 .\src\EmployeeIdBackfill.ps1 -MappingCsvPath .\data\employee-ids.csv -WhatIf
+```
+
+Nothing is written. Check `WouldUpdate` and resolve any `NotFound`, `Conflicts`, or `Invalid` rows (see the table below) before applying. Add `-InformationAction Continue` to see a line per row.
+
+### 4. Apply
+
+```powershell
 .\src\EmployeeIdBackfill.ps1 -MappingCsvPath .\data\employee-ids.csv
 ```
 
-Existing `EmployeeId`s are never overwritten, an `EmployeeId` already owned by another record is never reused, and any `Username` or `EmployeeId` repeated in the mapping rejects those rows. Running the same mapping again changes nothing. The script writes a summary (`Updated`, `Unchanged`, `NotFound`, `Conflicts`, `Invalid`) and exits 1 if any row was not found, in conflict, or invalid.
+Valid rows are written in one atomic update to `data/directory.json`, even if other rows have problems. Add `-Confirm` to approve the write first, or `-DirectoryPath` to target another directory file.
+
+### 5. Confirm and resume onboarding
+
+Run step 4 again. Every row should now report `Unchanged`, and the command from step 1 should list nothing. Then rerun onboarding: rows that were skipped for review now match by `EmployeeId`.
+
+```powershell
+.\src\Onboarding.ps1
+```
+
+### Reading the summary
+
+| Field | Meaning | What to do |
+|---|---|---|
+| `Updated` | `EmployeeId` written to the record | Nothing |
+| `WouldUpdate` | Would be written (only with `-WhatIf`) | Run without `-WhatIf` |
+| `Unchanged` | The record already has this `EmployeeId` | Nothing; re-running is safe |
+| `NotFound` | No directory record has this `Username` | Fix the username in the mapping |
+| `Conflicts` | The record already has a different `EmployeeId`, or another record already owns this one | Investigate. Existing IDs are never overwritten, and an ID is never given to two records |
+| `Invalid` | A blank `Username` or `EmployeeId`, or a value repeated in the mapping (every repeated row is rejected) | Fix the mapping and run again |
+
+The script exits 1 when any row is `NotFound`, `Conflicts`, or `Invalid`, so a scheduled or scripted backfill cannot quietly leave records without an ID. Because re-running changes nothing that is already correct, fix the mapping and run it again.
 
 ## Quality Checks
 
