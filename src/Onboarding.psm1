@@ -174,6 +174,61 @@ function Get-OnboardingIdentityKey {
     return ($parts -join '|').ToLowerInvariant()
 }
 
+# Reads the directory JSON as an array of hashtables. A missing or empty file
+# is an empty directory; malformed JSON or a non-object root throws.
+function Read-OnboardingDirectory {
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory)]
+        [string]$DirectoryPath
+    )
+
+    if (-not (Test-Path -LiteralPath $DirectoryPath -PathType Leaf)) {
+        return , @()
+    }
+    $directoryJson = Get-Content -LiteralPath $DirectoryPath -Raw
+    if ([string]::IsNullOrWhiteSpace($directoryJson)) {
+        return , @()
+    }
+
+    $parsedDirectory = ConvertFrom-Json -InputObject $directoryJson -AsHashtable
+    if ($null -eq $parsedDirectory) {
+        return , @()
+    } elseif ($parsedDirectory -is [array] -or $parsedDirectory -is [System.Collections.IDictionary]) {
+        return , @($parsedDirectory)
+    }
+    throw 'The directory JSON must contain a user object or an array of user objects.'
+}
+
+# Replaces the directory atomically: write a temp file beside it, then move it
+# over the original, so a failure part-way never leaves a truncated directory.
+# Callers have already asked ShouldProcess, so inner cmdlets do not prompt.
+function Write-OnboardingDirectory {
+    param(
+        [Parameter(Mandatory)]
+        [string]$DirectoryPath,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [object[]]$Users
+    )
+
+    $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $directoryParent = Split-Path -Parent $DirectoryPath
+        if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
+            New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
+        }
+        $json = ConvertTo-Json -InputObject @($Users) -Depth 10
+        Set-Content -LiteralPath $temporaryPath -Value $json -Encoding utf8 -Confirm:$false
+        Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
+    } finally {
+        if (Test-Path -LiteralPath $temporaryPath) {
+            Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
+        }
+    }
+}
+
 function Test-OnboardingShouldProcess {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -223,26 +278,12 @@ function Invoke-Onboarding {
         New-Item -ItemType File -Path $logFilePath -Force -Confirm:$false | Out-Null
     }
 
-    $directoryUsers = @()
-    if (Test-Path -LiteralPath $DirectoryPath -PathType Leaf) {
-        $directoryJson = Get-Content -LiteralPath $DirectoryPath -Raw
-        if (-not [string]::IsNullOrWhiteSpace($directoryJson)) {
-            $parsedDirectory = ConvertFrom-Json -InputObject $directoryJson -AsHashtable
-            if ($null -eq $parsedDirectory) {
-                $directoryUsers = @()
-            } elseif ($parsedDirectory -is [array]) {
-                $directoryUsers = @($parsedDirectory)
-            } elseif ($parsedDirectory -is [System.Collections.IDictionary]) {
-                $directoryUsers = @($parsedDirectory)
-            } else {
-                throw 'The directory JSON must contain a user object or an array of user objects.'
-            }
-        }
-    }
+    $directoryUsers = Read-OnboardingDirectory -DirectoryPath $DirectoryPath
 
     $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $legacyIdentityKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    # Name + start date key -> number of directory records without an EmployeeId that share it.
+    $legacyRecordCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
     foreach ($user in $directoryUsers) {
         if (-not [string]::IsNullOrWhiteSpace([string]$user.Username)) {
             [void]$existingUsernames.Add([string]$user.Username)
@@ -252,7 +293,9 @@ function Invoke-Onboarding {
         } else {
             $identityKey = Get-OnboardingIdentityKey -FirstName $user.FirstName -LastName $user.LastName -StartDate $user.StartDate
             if ($null -ne $identityKey) {
-                [void]$legacyIdentityKeys.Add($identityKey)
+                $count = 0
+                [void]$legacyRecordCounts.TryGetValue($identityKey, [ref]$count)
+                $legacyRecordCounts[$identityKey] = $count + 1
             }
         }
     }
@@ -267,6 +310,23 @@ function Invoke-Onboarding {
     $wouldCreate = 0
     $pendingUsers = [System.Collections.Generic.List[object]]::new()
     $rows = @(Import-Csv -LiteralPath $CsvPath)
+
+    # Key -> distinct EmployeeIds in this CSV that would fall back to that key.
+    # More than one means the CSV names several people for one legacy record.
+    $legacyKeyClaims = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.HashSet[string]]]::new([System.StringComparer]::Ordinal)
+    foreach ($row in $rows) {
+        $claimEmployeeId = ([string]$row.EmployeeId).Trim()
+        if (-not $claimEmployeeId -or $existingEmployeeIds.Contains($claimEmployeeId)) {
+            continue
+        }
+        $claimKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
+        if ($null -ne $claimKey -and $legacyRecordCounts.ContainsKey($claimKey)) {
+            if (-not $legacyKeyClaims.ContainsKey($claimKey)) {
+                $legacyKeyClaims[$claimKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            }
+            [void]$legacyKeyClaims[$claimKey].Add($claimEmployeeId)
+        }
+    }
 
     for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
         $row = $rows[$rowIndex]
@@ -294,7 +354,15 @@ function Invoke-Onboarding {
             }
 
             $identityKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
-            if ($legacyIdentityKeys.Contains($identityKey)) {
+            if ($legacyRecordCounts.ContainsKey($identityKey)) {
+                $matchingRecords = $legacyRecordCounts[$identityKey]
+                $claimingEmployeeIds = $legacyKeyClaims[$identityKey].Count
+                if ($matchingRecords -gt 1 -or $claimingEmployeeIds -gt 1) {
+                    # Guessing here could leave a real new hire without an account.
+                    $skipped++
+                    Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber skipped for review: name and start date match $matchingRecords directory record(s) without an EmployeeId and $claimingEmployeeIds EmployeeId(s) in this CSV, so the match is ambiguous. Backfill EmployeeIds with EmployeeIdBackfill.ps1, then rerun." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                    continue
+                }
                 $alreadyExists++
                 Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber already onboarded: matched a directory record without an EmployeeId by name and start date. Add EmployeeId '$employeeId' to that record." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
                 continue
@@ -324,25 +392,13 @@ function Invoke-Onboarding {
 
     if ($pendingUsers.Count -gt 0) {
         if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add $($pendingUsers.Count) user(s) to directory") {
-            $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
             try {
-                $directoryParent = Split-Path -Parent $DirectoryPath
-                if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
-                    New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
-                }
-                $updatedDirectory = @($directoryUsers) + $pendingUsers.ToArray()
-                $updatedJson = ConvertTo-Json -InputObject $updatedDirectory -Depth 10
-                Set-Content -LiteralPath $temporaryPath -Value $updatedJson -Encoding utf8 -Confirm:$false
-                Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
+                Write-OnboardingDirectory -DirectoryPath $DirectoryPath -Users (@($directoryUsers) + $pendingUsers.ToArray())
                 $created = $pendingUsers.Count
                 Write-OnboardingLog -Message "Added $created user(s) to '$DirectoryPath'." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
             } catch {
                 $failed += $pendingUsers.Count
                 Write-OnboardingLog -Level 'ERROR' -Message "Could not update directory '$DirectoryPath': $($_.Exception.Message)" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
-            } finally {
-                if (Test-Path -LiteralPath $temporaryPath) {
-                    Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
-                }
             }
         } elseif ($WhatIfPreference) {
             $wouldCreate = $pendingUsers.Count
@@ -377,4 +433,142 @@ function Invoke-Onboarding {
     }
 }
 
-Export-ModuleMember -Function Test-NewHireRow, Get-AvailableUsername, Invoke-Onboarding
+<#
+.SYNOPSIS
+    Adds EmployeeIds to directory records that do not have one.
+.DESCRIPTION
+    Reads a CSV with Username and EmployeeId columns and writes each EmployeeId
+    onto the directory record with that username. Existing EmployeeIds are never
+    overwritten, an EmployeeId already owned by another record is never reused,
+    and running the same mapping again changes nothing. Once every record has
+    an EmployeeId, Invoke-Onboarding no longer needs its name and start date
+    fallback.
+#>
+function Set-DirectoryEmployeeId {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+        [string]$MappingCsvPath,
+
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+        [string]$DirectoryPath
+    )
+
+    $ErrorActionPreference = 'Stop'
+    $DirectoryPath = [System.IO.Path]::GetFullPath($DirectoryPath)
+    $directoryUsers = Read-OnboardingDirectory -DirectoryPath $DirectoryPath
+    $rows = @(Import-Csv -LiteralPath $MappingCsvPath)
+
+    $usersByUsername = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $employeeIdOwners = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($user in $directoryUsers) {
+        $existingUsername = ([string]$user.Username).Trim()
+        if ($existingUsername) {
+            $usersByUsername[$existingUsername] = $user
+        }
+        $existingEmployeeId = ([string]$user.EmployeeId).Trim()
+        if ($existingEmployeeId) {
+            $employeeIdOwners[$existingEmployeeId] = $existingUsername
+        }
+    }
+
+    # A Username or EmployeeId listed more than once makes the mapping ambiguous,
+    # so every row that repeats one is rejected rather than letting the first win.
+    $usernameCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $employeeIdCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $rows) {
+        $count = 0
+        $rowUsername = ([string]$row.Username).Trim()
+        if ($rowUsername) {
+            [void]$usernameCounts.TryGetValue($rowUsername, [ref]$count)
+            $usernameCounts[$rowUsername] = $count + 1
+        }
+        $count = 0
+        $rowEmployeeId = ([string]$row.EmployeeId).Trim()
+        if ($rowEmployeeId) {
+            [void]$employeeIdCounts.TryGetValue($rowEmployeeId, [ref]$count)
+            $employeeIdCounts[$rowEmployeeId] = $count + 1
+        }
+    }
+
+    $updated = 0
+    $wouldUpdate = 0
+    $unchanged = 0
+    $notFound = 0
+    $conflicts = 0
+    $invalid = 0
+    $pending = [System.Collections.Generic.List[object]]::new()
+
+    for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
+        $rowNumber = $rowIndex + 1
+        $username = ([string]$rows[$rowIndex].Username).Trim()
+        $employeeId = ([string]$rows[$rowIndex].EmployeeId).Trim()
+
+        if (-not $username -or -not $employeeId) {
+            $invalid++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber invalid: Username and EmployeeId are required."
+            continue
+        }
+        if ($usernameCounts[$username] -gt 1 -or $employeeIdCounts[$employeeId] -gt 1) {
+            $invalid++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber invalid: Username '$username' or EmployeeId '$employeeId' appears more than once in the mapping."
+            continue
+        }
+        if (-not $usersByUsername.ContainsKey($username)) {
+            $notFound++
+            Write-OnboardingLog -Level 'WARN' -Message "Row ${rowNumber}: no directory record has Username '$username'."
+            continue
+        }
+
+        $user = $usersByUsername[$username]
+        $currentEmployeeId = ([string]$user.EmployeeId).Trim()
+        if ($currentEmployeeId -eq $employeeId) {
+            $unchanged++
+            Write-OnboardingLog -Message "Row ${rowNumber}: '$username' already has EmployeeId '$employeeId'."
+            continue
+        }
+        if ($currentEmployeeId) {
+            $conflicts++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber conflict: '$username' already has EmployeeId '$currentEmployeeId'; not overwritten with '$employeeId'."
+            continue
+        }
+        if ($employeeIdOwners.ContainsKey($employeeId)) {
+            $conflicts++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber conflict: EmployeeId '$employeeId' already belongs to '$($employeeIdOwners[$employeeId])'."
+            continue
+        }
+
+        $pending.Add([PSCustomObject]@{ User = $user; Username = $username; EmployeeId = $employeeId })
+    }
+
+    if ($pending.Count -gt 0) {
+        if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add EmployeeId to $($pending.Count) record(s)") {
+            foreach ($change in $pending) {
+                $change.User['EmployeeId'] = $change.EmployeeId
+            }
+            Write-OnboardingDirectory -DirectoryPath $DirectoryPath -Users $directoryUsers
+            $updated = $pending.Count
+            foreach ($change in $pending) {
+                Write-OnboardingLog -Message "Set EmployeeId '$($change.EmployeeId)' on '$($change.Username)'."
+            }
+        } elseif ($WhatIfPreference) {
+            $wouldUpdate = $pending.Count
+        } else {
+            Write-OnboardingLog -Level 'WARN' -Message 'Directory update was declined; no EmployeeIds were written.'
+        }
+    }
+
+    [PSCustomObject]@{
+        Updated     = $updated
+        WouldUpdate = $wouldUpdate
+        Unchanged   = $unchanged
+        NotFound    = $notFound
+        Conflicts   = $conflicts
+        Invalid     = $invalid
+    }
+}
+
+Export-ModuleMember -Function Test-NewHireRow, Get-AvailableUsername, Invoke-Onboarding, Set-DirectoryEmployeeId

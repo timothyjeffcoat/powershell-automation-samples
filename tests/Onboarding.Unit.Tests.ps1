@@ -105,6 +105,21 @@ Describe 'Onboarding module unit tests' {
         Test-Path -LiteralPath $script:LogDir | Should -BeFalse
     }
 
+    It 'counts prepared users as failed and keeps the directory when the write fails' {
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16', 'E002,James,Chen,IT,Technician,2026-11-16' |
+            Set-Content -LiteralPath $script:CsvPath
+        Mock Write-OnboardingDirectory -ModuleName Onboarding {
+            throw 'Synthetic disk failure'
+        }
+
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+
+        $summary.Created | Should -Be 0
+        $summary.Failed | Should -Be 2
+        (Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
+        Get-Content -LiteralPath $summary.LogPath -Raw | Should -Match 'Could not update directory .*Synthetic disk failure'
+    }
+
     It 'reports accurate created skipped and failed counts' {
         @(
             'EmployeeId,FirstName,LastName,Department,Title,StartDate'
@@ -254,6 +269,59 @@ Describe 'Onboarding module unit tests' {
             @(Get-DirectoryUser).Username | Should -Contain 'mlopez2'
         }
 
+        It 'skips for review when several records without EmployeeId share the name and start date' {
+            ConvertTo-Json -InputObject @(
+                @{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }
+                @{ Username = 'mlopez2'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }
+            ) | Set-Content -LiteralPath $script:DirectoryPath
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Skipped | Should -Be 1
+            $summary.AlreadyExists | Should -Be 0
+            $summary.Created | Should -Be 0
+            @(Get-DirectoryUser).Count | Should -Be 2
+            $log | Should -Match 'Row 1 skipped for review: name and start date match 2 directory record\(s\).*EmployeeIdBackfill\.ps1'
+        }
+
+        It 'skips for review every CSV row whose different EmployeeIds match one record without EmployeeId' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+                'E007,Maria,Lopez,IT,Technician,2026-11-16'
+            ) | Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Skipped | Should -Be 2
+            $summary.AlreadyExists | Should -Be 0
+            $summary.Created | Should -Be 0
+            $log | Should -Match 'Row 1 skipped for review: .*2 EmployeeId\(s\) in this CSV'
+            $log | Should -Match 'Row 2 skipped for review: .*2 EmployeeId\(s\) in this CSV'
+        }
+
+        It 'does not treat a repeated EmployeeId as ambiguous' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            ) | Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+
+            $summary.AlreadyExists | Should -Be 1
+            $summary.Skipped | Should -Be 1
+            Get-Content -LiteralPath $summary.LogPath -Raw | Should -Not -Match 'skipped for review'
+        }
+
         It 'skips a row with a blank EmployeeId' {
             'EmployeeId,FirstName,LastName,Department,Title,StartDate', ' ,Maria,Lopez,Finance,Accountant,2026-11-16' |
                 Set-Content -LiteralPath $script:CsvPath
@@ -287,5 +355,141 @@ Describe 'Onboarding module unit tests' {
 
         $users.Count | Should -Be 0
         $summary.Skipped | Should -Be 1
+    }
+
+    Context 'Set-DirectoryEmployeeId' {
+        BeforeAll {
+            function Write-TestDirectory {
+                param([hashtable[]]$Users)
+
+                ConvertTo-Json -InputObject @($Users) -Depth 5 | Set-Content -LiteralPath $script:DirectoryPath
+            }
+
+            function Write-TestMapping {
+                param([string[]]$Rows)
+
+                @('Username,EmployeeId') + $Rows | Set-Content -LiteralPath $script:MappingPath
+            }
+
+            function Invoke-BackfillQuietly {
+                param([switch]$UseWhatIf)
+
+                Set-DirectoryEmployeeId -MappingCsvPath $script:MappingPath -DirectoryPath $script:DirectoryPath -WhatIf:$UseWhatIf -InformationAction SilentlyContinue
+            }
+
+            function Get-DirectoryEmployeeIdMap {
+                $map = @{}
+                foreach ($user in @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)) {
+                    $map[$user.Username] = $user.EmployeeId
+                }
+                $map
+            }
+        }
+
+        BeforeEach {
+            $script:MappingPath = Join-Path $script:TestRoot 'employee-ids.csv'
+            Write-TestDirectory @(
+                @{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2020-01-06' }
+                @{ Username = 'jchen'; FirstName = 'James'; LastName = 'Chen'; StartDate = '2021-03-01'; EmployeeId = 'E002' }
+            )
+        }
+
+        It 'adds a missing EmployeeId and leaves other records alone' {
+            Write-TestMapping 'MLOPEZ,E001'
+
+            $summary = Invoke-BackfillQuietly
+            $ids = Get-DirectoryEmployeeIdMap
+
+            $summary.Updated | Should -Be 1
+            $ids['mlopez'] | Should -Be 'E001'
+            $ids['jchen'] | Should -Be 'E002'
+        }
+
+        It 'changes nothing when the same mapping runs again' {
+            Write-TestMapping 'mlopez,E001'
+            Invoke-BackfillQuietly | Out-Null
+            $afterFirstRun = Get-Content -LiteralPath $script:DirectoryPath -Raw
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.Updated | Should -Be 0
+            $summary.Unchanged | Should -Be 1
+            Get-Content -LiteralPath $script:DirectoryPath -Raw | Should -BeExactly $afterFirstRun
+        }
+
+        It 'never overwrites a different existing EmployeeId' {
+            Write-TestMapping 'jchen,E999'
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.Conflicts | Should -Be 1
+            $summary.Updated | Should -Be 0
+            (Get-DirectoryEmployeeIdMap)['jchen'] | Should -Be 'E002'
+        }
+
+        It 'never assigns an EmployeeId that another record already owns' {
+            Write-TestMapping 'mlopez,e002'
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.Conflicts | Should -Be 1
+            (Get-DirectoryEmployeeIdMap)['mlopez'] | Should -BeNullOrEmpty
+        }
+
+        It 'reports usernames that are not in the directory' {
+            Write-TestMapping 'nobody,E003'
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.NotFound | Should -Be 1
+            $summary.Updated | Should -Be 0
+        }
+
+        It 'rejects every row that repeats a Username or EmployeeId' {
+            Write-TestMapping 'mlopez,E001', 'mlopez,E003', 'other,E004', 'another,E004', ',E005', 'blank,'
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.Invalid | Should -Be 6
+            $summary.Updated | Should -Be 0
+            (Get-DirectoryEmployeeIdMap)['mlopez'] | Should -BeNullOrEmpty
+        }
+
+        It 'writes nothing under -WhatIf' {
+            Write-TestMapping 'mlopez,E001'
+            $before = Get-Content -LiteralPath $script:DirectoryPath -Raw
+
+            $summary = Invoke-BackfillQuietly -UseWhatIf
+
+            $summary.WouldUpdate | Should -Be 1
+            $summary.Updated | Should -Be 0
+            Get-Content -LiteralPath $script:DirectoryPath -Raw | Should -BeExactly $before
+        }
+
+        It 'writes nothing when the update is declined' {
+            Write-TestMapping 'mlopez,E001'
+            Mock Test-OnboardingShouldProcess -ModuleName Onboarding {
+                $false
+            }
+
+            $summary = Invoke-BackfillQuietly
+
+            $summary.Updated | Should -Be 0
+            $summary.WouldUpdate | Should -Be 0
+            (Get-DirectoryEmployeeIdMap)['mlopez'] | Should -BeNullOrEmpty
+        }
+
+        It 'lets onboarding match a backfilled record by EmployeeId' {
+            Write-TestMapping 'mlopez,E001'
+            Invoke-BackfillQuietly | Out-Null
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2020-01-06' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+
+            $summary.AlreadyExists | Should -Be 1
+            Get-Content -LiteralPath $summary.LogPath -Raw | Should -Match "EmployeeId 'E001' is in the directory"
+            Get-Content -LiteralPath $summary.LogPath -Raw | Should -Not -Match 'without an EmployeeId'
+        }
     }
 }
