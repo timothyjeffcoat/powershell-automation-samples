@@ -34,5 +34,12 @@ if ($PSBoundParameters.ContainsKey('WhatIf')) {
 if ($PSBoundParameters.ContainsKey('Confirm')) {
     $commonParameters.Confirm = $Confirm
 }
+if ($PSBoundParameters.ContainsKey('InformationAction')) {
+    $commonParameters.InformationAction = $InformationAction
+}
 
-Invoke-Onboarding @invokeParameters @commonParameters
+$summary = Invoke-Onboarding @invokeParameters @commonParameters
+$summary
+if ($summary.Failed -gt 0) {
+    exit 1
+}

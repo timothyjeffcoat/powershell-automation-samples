@@ -15,7 +15,7 @@ BeforeAll {
 			-CsvPath $script:CsvPath `
 			-DirectoryPath $script:DirectoryPath `
 			-LogDir $script:LogDir `
-			-WhatIf:$WhatIf 6>$null
+			-WhatIf:$WhatIf
 	}
 }
 
@@ -41,9 +41,11 @@ AfterEach {
 		)
 		'[]' | Set-Content -LiteralPath $script:DirectoryPath
 
-		Invoke-OnboardingForTest
+		$summary = Invoke-OnboardingForTest
 
 		$users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
+		$summary | Should -BeOfType [PSCustomObject]
+		$summary.Created | Should -Be 1
 		$users.Count | Should -Be 1
 		$users[0].Username | Should -Be 'mlopez'
 		$users[0].Email | Should -Be 'mlopez@example.gov'
@@ -99,6 +101,40 @@ AfterEach {
 
 		(Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
 		Test-Path -LiteralPath $script:LogDir | Should -BeFalse
+	}
+
+	It 'returns a non-zero process exit code when a row fails' {
+		Set-TestCsv @(
+			'FirstName,LastName,Department,Title,StartDate',
+			'!!!,---,Finance,Tester,2026-11-16'
+		)
+		'[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+		$startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+		$startInfo.UseShellExecute = $false
+		foreach ($argument in @(
+			'-NoProfile',
+			'-File',
+			$script:OnboardingScriptPath,
+			'-CsvPath',
+			$script:CsvPath,
+			'-DirectoryPath',
+			$script:DirectoryPath,
+			'-LogDir',
+			$script:LogDir
+		)) {
+			$startInfo.ArgumentList.Add($argument)
+		}
+
+		$process = [System.Diagnostics.Process]::Start($startInfo)
+		try {
+			$process.WaitForExit()
+			$exitCode = $process.ExitCode
+		} finally {
+			$process.Dispose()
+		}
+
+		$exitCode | Should -Be 1
 	}
 }
 }

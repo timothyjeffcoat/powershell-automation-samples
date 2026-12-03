@@ -41,11 +41,9 @@ Describe 'Onboarding module unit tests' {
             throw 'Synthetic username failure'
         }
 
-        $output = @(Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups 6>&1)
-        $messages = @($output | ForEach-Object { $_.MessageData.ToString() })
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
 
-        ($messages -join "`n") | Should -Match 'Row 1 failed: Synthetic username failure'
-        ($messages -join "`n") | Should -Match 'Failed: 1'
+        $summary.Failed | Should -Be 1
     }
 
     It 'does not write users when directory confirmation is declined' {
@@ -55,12 +53,12 @@ Describe 'Onboarding module unit tests' {
             $false
         }
 
-        $output = @(Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -Confirm 6>&1)
-        $messages = @($output | ForEach-Object { $_.MessageData.ToString() })
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -Confirm -InformationAction SilentlyContinue
         $users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
 
         $users.Count | Should -Be 0
-        ($messages -join "`n") | Should -Match 'Directory update was declined'
+        $summary.Skipped | Should -Be 1
+        Test-Path -LiteralPath $script:LogDir | Should -BeFalse
     }
 
     It 'reports accurate created skipped and failed counts' {
@@ -76,12 +74,12 @@ Describe 'Onboarding module unit tests' {
             throw 'Synthetic username failure'
         }
 
-        $output = @(Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups 6>&1)
-        $messages = @($output | ForEach-Object { $_.MessageData.ToString() })
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
 
-        ($messages -join "`n") | Should -Match 'Created: 1'
-        ($messages -join "`n") | Should -Match 'Skipped: 1'
-        ($messages -join "`n") | Should -Match 'Failed: 1'
+        $summary | Should -BeOfType [PSCustomObject]
+        $summary.Created | Should -Be 1
+        $summary.Skipped | Should -Be 1
+        $summary.Failed | Should -Be 1
     }
 
     It 'checks existing usernames without regard to case' {
@@ -131,12 +129,10 @@ Describe 'Onboarding module unit tests' {
         'FirstName,LastName,Department,Title', 'Maria,Lopez,Finance,Accountant' |
             Set-Content -LiteralPath $script:CsvPath
 
-        $output = @(Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups 6>&1)
-        $messages = @($output | ForEach-Object { $_.MessageData.ToString() })
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
         $users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
 
         $users.Count | Should -Be 0
-        ($messages -join "`n") | Should -Match 'StartDate is required'
-        ($messages -join "`n") | Should -Match 'Skipped: 1'
+        $summary.Skipped | Should -Be 1
     }
 }

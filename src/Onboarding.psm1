@@ -13,7 +13,7 @@ function Write-OnboardingLog {
 
     $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
     $logMessage = "$timestamp [$Level] $Message"
-    Write-Information $logMessage -InformationAction Continue
+    Write-Information $logMessage
     if ($WriteToLogFile) {
         Add-Content -LiteralPath $LogFilePath -Value $logMessage
     }
@@ -255,18 +255,26 @@ function Invoke-Onboarding {
         }
     }
 
-    Write-Information '' -InformationAction Continue
-    Write-Information 'Onboarding summary' -InformationAction Continue
-    Write-Information "Created: $created" -InformationAction Continue
+    Write-Information ''
+    Write-Information 'Onboarding summary'
+    Write-Information "Created: $created"
     if ($WhatIfPreference) {
-        Write-Information "Would create: $wouldCreate" -InformationAction Continue
+        Write-Information "Would create: $wouldCreate"
     }
-    Write-Information "Skipped: $skipped" -InformationAction Continue
-    Write-Information "Failed: $failed" -InformationAction Continue
+    Write-Information "Skipped: $skipped"
+    Write-Information "Failed: $failed"
     if ($writeToLogFile) {
-        Write-Information "Log: $logFilePath" -InformationAction Continue
+        Write-Information "Log: $logFilePath"
     } else {
-        Write-Information 'Log: not written (WhatIf or declined)' -InformationAction Continue
+        Write-Information 'Log: not written (WhatIf or declined)'
+    }
+
+    [PSCustomObject]@{
+        Created     = $created
+        WouldCreate = $wouldCreate
+        Skipped     = $skipped
+        Failed      = $failed
+        LogPath     = if ($writeToLogFile) { $logFilePath } else { $null }
     }
 }
 
