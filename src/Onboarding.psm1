@@ -40,7 +40,7 @@ function Test-NewHireRow {
         return ,$errors.ToArray()
     }
 
-    foreach ($field in @('FirstName', 'LastName', 'Department', 'StartDate')) {
+    foreach ($field in @('EmployeeId', 'FirstName', 'LastName', 'Department', 'StartDate')) {
         $property = $Row.PSObject.Properties[$field]
         if ($null -eq $property -or [string]::IsNullOrWhiteSpace([string]$property.Value)) {
             $errors.Add("$field is required.")
@@ -182,9 +182,13 @@ function Invoke-Onboarding {
     }
 
     $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($user in $directoryUsers) {
         if (-not [string]::IsNullOrWhiteSpace([string]$user.Username)) {
             [void]$existingUsernames.Add([string]$user.Username)
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$user.EmployeeId)) {
+            [void]$existingEmployeeIds.Add(([string]$user.EmployeeId).Trim())
         }
     }
 
@@ -205,8 +209,16 @@ function Invoke-Onboarding {
                 continue
             }
 
+            $employeeId = $row.EmployeeId.Trim()
+            if ($existingEmployeeIds.Contains($employeeId)) {
+                $skipped++
+                Write-OnboardingLog -Level 'WARN' -Message "Row $($rowIndex + 1) skipped: EmployeeId '$employeeId' is already in the directory or this CSV." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+
             $username = Get-AvailableUsername -FirstName $row.FirstName -LastName $row.LastName -ExistingUsernames $existingUsernames
             $newUser = [PSCustomObject]@{
+                EmployeeId = $employeeId
                 FirstName  = $row.FirstName.Trim()
                 LastName   = $row.LastName.Trim()
                 Username   = $username
@@ -217,6 +229,7 @@ function Invoke-Onboarding {
                 Groups     = [string[]]$DepartmentGroups[$row.Department.Trim()]
             }
             $pendingUsers.Add($newUser)
+            [void]$existingEmployeeIds.Add($employeeId)
             [void]$existingUsernames.Add($username)
             Write-OnboardingLog -Message "Prepared user '$username' for $($row.FirstName) $($row.LastName)." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
         } catch {

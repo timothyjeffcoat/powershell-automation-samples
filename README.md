@@ -4,7 +4,7 @@
 
 A PowerShell onboarding module and CLI that reads new-hire rows from `data/new-hires.csv`, validates each row, generates unique usernames and `@example.gov` email addresses, maps departments to security groups, and adds valid users to `data/directory.json`. Invalid rows are logged and skipped so processing can continue. Each run prints a created, skipped, and failed summary and writes a timestamped log.
 
-Requires PowerShell 7 or later. The CLI writes a summary object to the pipeline and exits with a non-zero status if any row fails. Informational log output can be silenced with `-InformationAction SilentlyContinue`.
+Requires PowerShell 7 or later. `EmployeeId` is required and is used to skip employees already present in the directory. Existing directory records must have an `EmployeeId` populated for the idempotency check to recognize them. The CLI writes a summary object to the pipeline and exits with a non-zero status if any row fails. Informational log output can be silenced with `-InformationAction SilentlyContinue`.
 
 ## Run
 

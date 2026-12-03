@@ -25,7 +25,7 @@ Describe 'Onboarding module unit tests' {
     }
 
     It 'throws when directory JSON is malformed' {
-        'FirstName,LastName,Department,Title,StartDate', 'Maria,Lopez,Finance,Accountant,2026-11-16' |
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
             Set-Content -LiteralPath $script:CsvPath
         '{not-json' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -35,7 +35,7 @@ Describe 'Onboarding module unit tests' {
     }
 
     It 'catches a row exception and increments the failed count' {
-        'FirstName,LastName,Department,Title,StartDate', 'Maria,Lopez,Finance,Accountant,2026-11-16' |
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
             Set-Content -LiteralPath $script:CsvPath
         Mock Get-AvailableUsername -ModuleName Onboarding {
             throw 'Synthetic username failure'
@@ -47,7 +47,7 @@ Describe 'Onboarding module unit tests' {
     }
 
     It 'does not write users when directory confirmation is declined' {
-        'FirstName,LastName,Department,Title,StartDate', 'Maria,Lopez,Finance,Accountant,2026-11-16' |
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
             Set-Content -LiteralPath $script:CsvPath
         Mock Test-OnboardingShouldProcess -ModuleName Onboarding {
             $false
@@ -63,10 +63,10 @@ Describe 'Onboarding module unit tests' {
 
     It 'reports accurate created skipped and failed counts' {
         @(
-            'FirstName,LastName,Department,Title,StartDate'
-            'Maria,Lopez,Finance,Accountant,2026-11-16'
-            ',Smith,Parks,Laborer,2026-11-16'
-            'Error,User,IT,Tester,2026-11-16'
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+            'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            'E002,,Smith,Parks,Laborer,2026-11-16'
+            'E003,Error,User,IT,Tester,2026-11-16'
         ) | Set-Content -LiteralPath $script:CsvPath
         Mock Get-AvailableUsername -ModuleName Onboarding -ParameterFilter {
             $FirstName -eq 'Error'
@@ -126,7 +126,7 @@ Describe 'Onboarding module unit tests' {
     }
 
     It 'skips CSV rows when required columns are missing' {
-        'FirstName,LastName,Department,Title', 'Maria,Lopez,Finance,Accountant' |
+        'EmployeeId,FirstName,LastName,Department,Title', 'E001,Maria,Lopez,Finance,Accountant' |
             Set-Content -LiteralPath $script:CsvPath
 
         $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue

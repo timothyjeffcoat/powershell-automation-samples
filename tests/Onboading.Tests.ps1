@@ -36,8 +36,8 @@ AfterEach {
 	Context 'Onboarding script' {
 	It 'creates a user with an email and department groups' {
 		Set-TestCsv @(
-			'FirstName,LastName,Department,Title,StartDate',
-			'Maria,Lopez,Finance,Accountant,2026-11-16'
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
 		)
 		'[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -55,9 +55,9 @@ AfterEach {
 
 	It 'adds numeric suffixes for existing and same-run username collisions' {
 		Set-TestCsv @(
-			'FirstName,LastName,Department,Title,StartDate',
-			'Maria,Lopez,Finance,Accountant,2026-11-16',
-			'Maria,Lopez,Finance,Accountant,2026-11-16'
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,Maria,Lopez,Finance,Accountant,2026-11-16',
+			'E002,Maria,Lopez,Finance,Accountant,2026-11-16'
 		)
 		ConvertTo-Json -InputObject @([PSCustomObject]@{ Username = 'mlopez' }) |
 			Set-Content -LiteralPath $script:DirectoryPath
@@ -71,11 +71,11 @@ AfterEach {
 
 	It 'logs invalid rows and continues processing valid rows' {
 		Set-TestCsv @(
-			'FirstName,LastName,Department,Title,StartDate',
-			'Maria,Lopez,Finance,Accountant,2026-11-16',
-			',Smith,Parks,Laborer,2026-11-16',
-			'Anna,Berg,Unknown,Clerk,2026-11-16',
-			'Bad,Date,IT,Tester,not-a-date'
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,Maria,Lopez,Finance,Accountant,2026-11-16',
+			'E002,,Smith,Parks,Laborer,2026-11-16',
+			'E003,Anna,Berg,Unknown,Clerk,2026-11-16',
+			'E004,Bad,Date,IT,Tester,not-a-date'
 		)
 		'[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -92,8 +92,8 @@ AfterEach {
 
 	It 'does not change files or create logs when WhatIf is used' {
 		Set-TestCsv @(
-			'FirstName,LastName,Department,Title,StartDate',
-			'Maria,Lopez,Finance,Accountant,2026-11-16'
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
 		)
 		'[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -105,8 +105,8 @@ AfterEach {
 
 	It 'returns a non-zero process exit code when a row fails' {
 		Set-TestCsv @(
-			'FirstName,LastName,Department,Title,StartDate',
-			'!!!,---,Finance,Tester,2026-11-16'
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,!!!,---,Finance,Tester,2026-11-16'
 		)
 		'[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -135,6 +135,24 @@ AfterEach {
 		}
 
 		$exitCode | Should -Be 1
+	}
+
+	It 'skips an employee already present when the same CSV runs twice' {
+		Set-TestCsv @(
+			'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+			'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+		)
+		'[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+		$firstSummary = Invoke-OnboardingForTest
+		$secondSummary = Invoke-OnboardingForTest
+		$users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
+
+		$firstSummary.Created | Should -Be 1
+		$secondSummary.Created | Should -Be 0
+		$secondSummary.Skipped | Should -Be 1
+		$users.Count | Should -Be 1
+		$users[0].EmployeeId | Should -Be 'E001'
 	}
 }
 }
