@@ -1,0 +1,380 @@
+# Case-sensitive (char-keyed) map for letters that FormD normalization cannot
+# split into a base letter plus a combining mark.
+$script:Transliterations = [System.Collections.Generic.Dictionary[char, string]]::new()
+@{
+    0x00C6 = 'AE'; 0x00E6 = 'ae'  # AE ligature
+    0x00D0 = 'D'; 0x00F0 = 'd'    # Eth
+    0x00D8 = 'O'; 0x00F8 = 'o'    # O with stroke
+    0x00DE = 'TH'; 0x00FE = 'th'  # Thorn
+    0x00DF = 'ss'                 # Sharp s
+    0x0110 = 'D'; 0x0111 = 'd'    # D with stroke
+    0x0141 = 'L'; 0x0142 = 'l'    # L with stroke
+    0x0152 = 'OE'; 0x0153 = 'oe'  # OE ligature
+}.GetEnumerator() | ForEach-Object {
+    $script:Transliterations[[char][int]$_.Key] = $_.Value
+}
+
+function Write-OnboardingLog {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Message,
+
+        [ValidateSet('INFO', 'WARN', 'ERROR')]
+        [string]$Level = 'INFO',
+
+        [string]$LogFilePath,
+
+        [bool]$WriteToLogFile
+    )
+
+    $timestamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+    $logMessage = "$timestamp [$Level] $Message"
+    Write-Information $logMessage
+    if ($WriteToLogFile) {
+        Add-Content -LiteralPath $LogFilePath -Value $logMessage -Confirm:$false
+    }
+}
+
+<#
+.SYNOPSIS
+    Validates a new-hire row against required fields and configured departments.
+#>
+function Test-NewHireRow {
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [PSCustomObject]$Row,
+
+        [Parameter(Mandatory)]
+        [hashtable]$DepartmentGroups
+    )
+
+    $errors = [System.Collections.Generic.List[string]]::new()
+
+    if ($null -eq $Row) {
+        $errors.Add('Row cannot be null.')
+        return , $errors.ToArray()
+    }
+
+    foreach ($field in @('EmployeeId', 'FirstName', 'LastName', 'Department', 'StartDate')) {
+        $property = $Row.PSObject.Properties[$field]
+        if ($null -eq $property -or [string]::IsNullOrWhiteSpace([string]$property.Value)) {
+            $errors.Add("$field is required.")
+        }
+    }
+
+    $departmentProperty = $Row.PSObject.Properties['Department']
+    if ($null -ne $departmentProperty -and -not [string]::IsNullOrWhiteSpace([string]$departmentProperty.Value)) {
+        $department = ([string]$departmentProperty.Value).Trim()
+        if (-not $DepartmentGroups.ContainsKey($department)) {
+            $allowedDepartments = ($DepartmentGroups.Keys | Sort-Object) -join ', '
+            $errors.Add("Department '$department' is not recognized. Allowed values: $allowedDepartments.")
+        }
+    }
+
+    $startDateProperty = $Row.PSObject.Properties['StartDate']
+    if ($null -ne $startDateProperty -and -not [string]::IsNullOrWhiteSpace([string]$startDateProperty.Value)) {
+        $parsedDate = [datetime]::MinValue
+        $dateIsValid = [datetime]::TryParse(
+            ([string]$startDateProperty.Value).Trim(),
+            [Globalization.CultureInfo]::InvariantCulture,
+            [Globalization.DateTimeStyles]::None,
+            [ref]$parsedDate
+        )
+        if (-not $dateIsValid) {
+            $errors.Add('StartDate must be a valid date.')
+        }
+    }
+
+    return , $errors.ToArray()
+}
+
+<#
+.SYNOPSIS
+    Returns the first unused username for a new hire.
+#>
+function Get-AvailableUsername {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)]
+        [string]$FirstName,
+
+        [Parameter(Mandatory)]
+        [string]$LastName,
+
+        [Parameter(Mandatory)]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.HashSet[string]]$ExistingUsernames
+    )
+
+    $rawUsername = $FirstName.Trim().Substring(0, 1) + $LastName.Trim()
+
+    # Letters with no Unicode decomposition would otherwise be stripped by the
+    # alphanumeric filter below ('Lukasz' with a stroked L would lose its initial).
+    # Code points keep this file ASCII.
+    $transliterated = [System.Text.StringBuilder]::new()
+    foreach ($character in $rawUsername.ToCharArray()) {
+        $replacement = $script:Transliterations[$character]
+        if ($null -ne $replacement) {
+            [void]$transliterated.Append($replacement)
+        } else {
+            [void]$transliterated.Append($character)
+        }
+    }
+
+    $normalizedUsername = $transliterated.ToString().Normalize([System.Text.NormalizationForm]::FormD)
+    $withoutDiacritics = [regex]::Replace($normalizedUsername, '\p{Mn}', '')
+    $baseUsername = [regex]::Replace($withoutDiacritics, '[^A-Za-z0-9]', '').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($baseUsername)) {
+        throw 'The provided name does not produce a valid username.'
+    }
+    if ($baseUsername.Length -gt 20) {
+        $baseUsername = $baseUsername.Substring(0, 20)
+    }
+
+    $username = $baseUsername
+    $counter = 2
+
+    while ($ExistingUsernames.Contains($username)) {
+        $suffix = [string]$counter
+        $prefixLength = [Math]::Min($baseUsername.Length, 20 - $suffix.Length)
+        $username = $baseUsername.Substring(0, $prefixLength) + $suffix
+        $counter++
+    }
+
+    return $username
+}
+
+# Builds a case-insensitive name + start date key used to recognize directory
+# records created before EmployeeId existed. Returns $null when any part is
+# missing, so incomplete records never match.
+function Get-OnboardingIdentityKey {
+    param(
+        [AllowNull()]
+        [object]$FirstName,
+
+        [AllowNull()]
+        [object]$LastName,
+
+        [AllowNull()]
+        [object]$StartDate
+    )
+
+    $parts = @([string]$FirstName, [string]$LastName, [string]$StartDate) | ForEach-Object { $_.Trim() }
+    if (@($parts | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        return $null
+    }
+
+    # Compare dates by value so 2026-11-16 and 11/16/2026 match.
+    $parsedDate = [datetime]::MinValue
+    if ([datetime]::TryParse($parts[2], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+        $parts[2] = $parsedDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    }
+
+    return ($parts -join '|').ToLowerInvariant()
+}
+
+function Test-OnboardingShouldProcess {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.PSCmdlet]$Cmdlet,
+
+        [Parameter(Mandatory)]
+        [string]$Target,
+
+        [Parameter(Mandatory)]
+        [string]$Action
+    )
+
+    return $Cmdlet.ShouldProcess($Target, $Action)
+}
+
+<#
+.SYNOPSIS
+    Processes a new-hire CSV and merges valid users into the directory.
+#>
+function Invoke-Onboarding {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+        [string]$CsvPath,
+
+        [Parameter(Mandatory)]
+        [string]$DirectoryPath,
+
+        [Parameter(Mandatory)]
+        [string]$LogDir,
+
+        [Parameter(Mandatory)]
+        [hashtable]$DepartmentGroups
+    )
+
+    $ErrorActionPreference = 'Stop'
+    $CsvPath = [System.IO.Path]::GetFullPath($CsvPath)
+    $DirectoryPath = [System.IO.Path]::GetFullPath($DirectoryPath)
+    $LogDir = [System.IO.Path]::GetFullPath($LogDir)
+
+    $logFilePath = Join-Path $LogDir ("onboarding_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
+    $writeToLogFile = Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $logFilePath -Action 'Create timestamped onboarding log'
+    if ($writeToLogFile) {
+        New-Item -ItemType Directory -Path $LogDir -Force -Confirm:$false | Out-Null
+        New-Item -ItemType File -Path $logFilePath -Force -Confirm:$false | Out-Null
+    }
+
+    $directoryUsers = @()
+    if (Test-Path -LiteralPath $DirectoryPath -PathType Leaf) {
+        $directoryJson = Get-Content -LiteralPath $DirectoryPath -Raw
+        if (-not [string]::IsNullOrWhiteSpace($directoryJson)) {
+            $parsedDirectory = ConvertFrom-Json -InputObject $directoryJson -AsHashtable
+            if ($null -eq $parsedDirectory) {
+                $directoryUsers = @()
+            } elseif ($parsedDirectory -is [array]) {
+                $directoryUsers = @($parsedDirectory)
+            } elseif ($parsedDirectory -is [System.Collections.IDictionary]) {
+                $directoryUsers = @($parsedDirectory)
+            } else {
+                throw 'The directory JSON must contain a user object or an array of user objects.'
+            }
+        }
+    }
+
+    $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $legacyIdentityKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($user in $directoryUsers) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$user.Username)) {
+            [void]$existingUsernames.Add([string]$user.Username)
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$user.EmployeeId)) {
+            [void]$existingEmployeeIds.Add(([string]$user.EmployeeId).Trim())
+        } else {
+            $identityKey = Get-OnboardingIdentityKey -FirstName $user.FirstName -LastName $user.LastName -StartDate $user.StartDate
+            if ($null -ne $identityKey) {
+                [void]$legacyIdentityKeys.Add($identityKey)
+            }
+        }
+    }
+
+    # EmployeeId -> first CSV row number, to report duplicates within one file.
+    $csvEmployeeIds = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    $created = 0
+    $alreadyExists = 0
+    $skipped = 0
+    $failed = 0
+    $wouldCreate = 0
+    $pendingUsers = [System.Collections.Generic.List[object]]::new()
+    $rows = @(Import-Csv -LiteralPath $CsvPath)
+
+    for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
+        $row = $rows[$rowIndex]
+        try {
+            $validationErrors = Test-NewHireRow -Row $row -DepartmentGroups $DepartmentGroups
+            if ($validationErrors.Count -gt 0) {
+                $skipped++
+                Write-OnboardingLog -Level 'WARN' -Message "Row $($rowIndex + 1) skipped: $($validationErrors -join ' ')" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+
+            $rowNumber = $rowIndex + 1
+            $employeeId = $row.EmployeeId.Trim()
+            if ($csvEmployeeIds.ContainsKey($employeeId)) {
+                $skipped++
+                Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber skipped: EmployeeId '$employeeId' duplicates row $($csvEmployeeIds[$employeeId]) in this CSV." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+            $csvEmployeeIds[$employeeId] = $rowNumber
+
+            if ($existingEmployeeIds.Contains($employeeId)) {
+                $alreadyExists++
+                Write-OnboardingLog -Message "Row $rowNumber already onboarded: EmployeeId '$employeeId' is in the directory." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+
+            $identityKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
+            if ($legacyIdentityKeys.Contains($identityKey)) {
+                $alreadyExists++
+                Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber already onboarded: matched a directory record without an EmployeeId by name and start date. Add EmployeeId '$employeeId' to that record." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+
+            $username = Get-AvailableUsername -FirstName $row.FirstName -LastName $row.LastName -ExistingUsernames $existingUsernames
+            $newUser = [PSCustomObject]@{
+                EmployeeId = $employeeId
+                FirstName  = $row.FirstName.Trim()
+                LastName   = $row.LastName.Trim()
+                Username   = $username
+                Email      = "$username@example.gov"
+                Department = $row.Department.Trim()
+                Title      = $row.Title
+                StartDate  = $row.StartDate.Trim()
+                Groups     = [string[]]$DepartmentGroups[$row.Department.Trim()]
+            }
+            $pendingUsers.Add($newUser)
+            [void]$existingEmployeeIds.Add($employeeId)
+            [void]$existingUsernames.Add($username)
+            Write-OnboardingLog -Message "Prepared user '$username' for $($row.FirstName) $($row.LastName)." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+        } catch {
+            $failed++
+            Write-OnboardingLog -Level 'ERROR' -Message "Row $($rowIndex + 1) failed: $($_.Exception.Message)" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+        }
+    }
+
+    if ($pendingUsers.Count -gt 0) {
+        if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add $($pendingUsers.Count) user(s) to directory") {
+            $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
+            try {
+                $directoryParent = Split-Path -Parent $DirectoryPath
+                if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
+                    New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
+                }
+                $updatedDirectory = @($directoryUsers) + $pendingUsers.ToArray()
+                $updatedJson = ConvertTo-Json -InputObject $updatedDirectory -Depth 10
+                Set-Content -LiteralPath $temporaryPath -Value $updatedJson -Encoding utf8 -Confirm:$false
+                Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
+                $created = $pendingUsers.Count
+                Write-OnboardingLog -Message "Added $created user(s) to '$DirectoryPath'." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+            } catch {
+                $failed += $pendingUsers.Count
+                Write-OnboardingLog -Level 'ERROR' -Message "Could not update directory '$DirectoryPath': $($_.Exception.Message)" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+            } finally {
+                if (Test-Path -LiteralPath $temporaryPath) {
+                    Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
+                }
+            }
+        } elseif ($WhatIfPreference) {
+            $wouldCreate = $pendingUsers.Count
+        } else {
+            $skipped += $pendingUsers.Count
+            Write-OnboardingLog -Level 'WARN' -Message 'Directory update was declined; prepared users were skipped.' -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+        }
+    }
+
+    Write-Information ''
+    Write-Information 'Onboarding summary'
+    Write-Information "Created: $created"
+    if ($WhatIfPreference) {
+        Write-Information "Would create: $wouldCreate"
+    }
+    Write-Information "Already exists: $alreadyExists"
+    Write-Information "Skipped: $skipped"
+    Write-Information "Failed: $failed"
+    if ($writeToLogFile) {
+        Write-Information "Log: $logFilePath"
+    } else {
+        Write-Information 'Log: not written (WhatIf or declined)'
+    }
+
+    [PSCustomObject]@{
+        Created       = $created
+        WouldCreate   = $wouldCreate
+        AlreadyExists = $alreadyExists
+        Skipped       = $skipped
+        Failed        = $failed
+        LogPath       = if ($writeToLogFile) { $logFilePath } else { $null }
+    }
+}
+
+Export-ModuleMember -Function Test-NewHireRow, Get-AvailableUsername, Invoke-Onboarding

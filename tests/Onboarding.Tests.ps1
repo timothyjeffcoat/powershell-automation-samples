@@ -15,10 +15,55 @@ Describe 'Onboarding tests' {
                 CsvPath       = $script:CsvPath
                 DirectoryPath = $script:DirectoryPath
                 LogDir        = $script:LogDir
-                WhatIf        = $UseWhatIf
+            }
+            if ($UseWhatIf) {
+                $parameters.WhatIf = $true
             }
 
-            & $script:OnboardingScriptPath @parameters 6>$null
+            & $script:OnboardingScriptPath @parameters
+        }
+
+        # Runs the CLI in a child pwsh, the way a scheduled task would, and
+        # captures what the host would display plus the process exit code.
+        function Invoke-OnboardingProcess {
+            param([string[]]$ExtraArguments = @())
+
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            # Hosted CI runners render formatted output with ANSI colour codes.
+            $startInfo.Environment['NO_COLOR'] = '1'
+            $arguments = @(
+                '-NoProfile', '-NonInteractive', '-File', $script:OnboardingScriptPath,
+                '-CsvPath', $script:CsvPath,
+                '-DirectoryPath', $script:DirectoryPath,
+                '-LogDir', $script:LogDir
+            ) + $ExtraArguments
+            foreach ($argument in $arguments) {
+                $startInfo.ArgumentList.Add($argument)
+            }
+
+            $process = [System.Diagnostics.Process]::Start($startInfo)
+            try {
+                # Read both streams asynchronously so a full pipe buffer cannot deadlock the child.
+                $standardOutput = $process.StandardOutput.ReadToEndAsync()
+                $standardError = $process.StandardError.ReadToEndAsync()
+                if (-not $process.WaitForExit(60000)) {
+                    $process.Kill($true)
+                    throw 'Onboarding.ps1 did not exit within 60 seconds.'
+                }
+                # Strip any remaining ANSI escape sequences so assertions do not
+                # depend on how the host renders colour.
+                $ansiPattern = '\x1B\[[0-9;?]*[A-Za-z]'
+                [PSCustomObject]@{
+                    ExitCode = $process.ExitCode
+                    Output   = $standardOutput.GetAwaiter().GetResult() -replace $ansiPattern, ''
+                    Error    = $standardError.GetAwaiter().GetResult() -replace $ansiPattern, ''
+                }
+            } finally {
+                $process.Dispose()
+            }
         }
     }
 
@@ -39,14 +84,16 @@ Describe 'Onboarding tests' {
     Context 'Onboarding script' {
         It 'creates a user with an email and department groups' {
             Write-TestCsv @(
-                'FirstName,LastName,Department,Title,StartDate',
-                'Maria,Lopez,Finance,Accountant,2026-11-16'
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
             )
             '[]' | Set-Content -LiteralPath $script:DirectoryPath
 
-            Invoke-OnboardingForTest
+            $summary = Invoke-OnboardingForTest
 
             $users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
+            $summary | Should -BeOfType [PSCustomObject]
+            $summary.Created | Should -Be 1
             $users.Count | Should -Be 1
             $users[0].Username | Should -Be 'mlopez'
             $users[0].Email | Should -Be 'mlopez@example.gov'
@@ -56,9 +103,9 @@ Describe 'Onboarding tests' {
 
         It 'adds numeric suffixes for existing and same-run username collisions' {
             Write-TestCsv @(
-                'FirstName,LastName,Department,Title,StartDate',
-                'Maria,Lopez,Finance,Accountant,2026-11-16',
-                'Maria,Lopez,Finance,Accountant,2026-11-16'
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16',
+                'E002,Maria,Lopez,Finance,Accountant,2026-11-16'
             )
             $existingDirectory = ConvertTo-Json -InputObject @([PSCustomObject]@{ Username = 'mlopez' })
             $existingDirectory | Set-Content -LiteralPath $script:DirectoryPath
@@ -72,11 +119,11 @@ Describe 'Onboarding tests' {
 
         It 'logs invalid rows and continues processing valid rows' {
             Write-TestCsv @(
-                'FirstName,LastName,Department,Title,StartDate',
-                'Maria,Lopez,Finance,Accountant,2026-11-16',
-                ',Smith,Parks,Laborer,2026-11-16',
-                'Anna,Berg,Unknown,Clerk,2026-11-16',
-                'Bad,Date,IT,Tester,not-a-date'
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16',
+                'E002,,Smith,Parks,Laborer,2026-11-16',
+                'E003,Anna,Berg,Unknown,Clerk,2026-11-16',
+                'E004,Bad,Date,IT,Tester,not-a-date'
             )
             '[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -93,8 +140,8 @@ Describe 'Onboarding tests' {
 
         It 'does not change files or create logs when WhatIf is used' {
             Write-TestCsv @(
-                'FirstName,LastName,Department,Title,StartDate',
-                'Maria,Lopez,Finance,Accountant,2026-11-16'
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
             )
             '[]' | Set-Content -LiteralPath $script:DirectoryPath
 
@@ -102,6 +149,85 @@ Describe 'Onboarding tests' {
 
             (Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
             Test-Path -LiteralPath $script:LogDir | Should -BeFalse
+        }
+
+        It 'forwards -InformationAction Continue so log lines reach the caller' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $output = @(& $script:OnboardingScriptPath -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -InformationAction Continue 6>&1)
+            $messages = @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+
+            ($messages -join "`n") | Should -Match "Prepared user 'mlopez'"
+            ($messages -join "`n") | Should -Match 'Onboarding summary'
+        }
+
+        It 'honors -WhatIf together with -InformationAction SilentlyContinue' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            # SilentlyContinue hides information records from the host but they are
+            # still written to stream 6, so assert on what a scheduled task would see.
+            $result = Invoke-OnboardingProcess -ExtraArguments @('-WhatIf', '-InformationAction', 'SilentlyContinue')
+
+            $result.ExitCode | Should -Be 0
+            $result.Error | Should -BeNullOrEmpty
+            $result.Output | Should -Not -Match 'Prepared user'
+            $result.Output | Should -Not -Match 'Onboarding summary'
+            $result.Output | Should -Match 'WouldCreate\s*:\s*1'
+            (Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
+            Test-Path -LiteralPath $script:LogDir | Should -BeFalse
+        }
+
+        It 'returns a non-zero process exit code when a row fails' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,!!!,---,Finance,Tester,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $result = Invoke-OnboardingProcess
+
+            $result.ExitCode | Should -Be 1
+            $result.Output | Should -Match 'Failed\s*:\s*1'
+        }
+
+        It 'returns a zero process exit code when every row succeeds' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $result = Invoke-OnboardingProcess
+
+            $result.ExitCode | Should -Be 0
+            $result.Output | Should -Match 'Created\s*:\s*1'
+        }
+
+        It 'skips an employee already present when the same CSV runs twice' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $firstSummary = Invoke-OnboardingForTest
+            $secondSummary = Invoke-OnboardingForTest
+            $users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
+
+            $firstSummary.Created | Should -Be 1
+            $secondSummary.Created | Should -Be 0
+            $secondSummary.AlreadyExists | Should -Be 1
+            $secondSummary.Skipped | Should -Be 0
+            $users.Count | Should -Be 1
+            $users[0].EmployeeId | Should -Be 'E001'
         }
     }
 }
