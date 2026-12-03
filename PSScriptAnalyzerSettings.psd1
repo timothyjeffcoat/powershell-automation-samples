@@ -1,8 +1,10 @@
 @{
-    # Keep the analyzer's default rule set and add the formatting rules, which
-    # are not enabled by default and only run when configured here.
-    IncludeDefaultRules = $true
-
+    # No IncludeRules key, so the default rule set still runs. This file only
+    # adds the formatting rules, which are not enabled by default.
+    #
+    # IncludeDefaultRules is deliberately absent: setting it without also
+    # setting CustomRulePath makes Invoke-ScriptAnalyzer throw a
+    # NullReferenceException, and it would be redundant here anyway.
     Rules = @{
         PSPlaceOpenBrace = @{
             Enable             = $true
