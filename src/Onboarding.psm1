@@ -91,12 +91,24 @@ function Get-AvailableUsername {
         [System.Collections.Generic.HashSet[string]]$ExistingUsernames
     )
 
-    $baseUsername = ($FirstName.Trim().Substring(0, 1) + $LastName.Trim()).ToLowerInvariant()
+    $rawUsername = $FirstName.Trim().Substring(0, 1) + $LastName.Trim()
+    $normalizedUsername = $rawUsername.Normalize([System.Text.NormalizationForm]::FormD)
+    $withoutDiacritics = [regex]::Replace($normalizedUsername, '\p{Mn}', '')
+    $baseUsername = [regex]::Replace($withoutDiacritics, '[^A-Za-z0-9]', '').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($baseUsername)) {
+        throw 'The provided name does not produce a valid username.'
+    }
+    if ($baseUsername.Length -gt 20) {
+        $baseUsername = $baseUsername.Substring(0, 20)
+    }
+
     $username = $baseUsername
     $counter = 2
 
     while ($ExistingUsernames.Contains($username)) {
-        $username = "$baseUsername$counter"
+        $suffix = [string]$counter
+        $prefixLength = [Math]::Min($baseUsername.Length, 20 - $suffix.Length)
+        $username = $baseUsername.Substring(0, $prefixLength) + $suffix
         $counter++
     }
 

@@ -92,6 +92,41 @@ Describe 'Onboarding module unit tests' {
             Should -Be 'mlopez2'
     }
 
+    It 'removes apostrophes from generated usernames' {
+        $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        Get-AvailableUsername -FirstName 'Maria' -LastName "O'Brien" -ExistingUsernames $existingUsernames |
+            Should -Be 'mobrien'
+    }
+
+    It 'removes spaces from generated usernames' {
+        $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        Get-AvailableUsername -FirstName 'John' -LastName 'Van Der Berg' -ExistingUsernames $existingUsernames |
+            Should -Be 'jvanderberg'
+    }
+
+    It 'strips diacritics to produce an ASCII username' {
+        $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        $username = Get-AvailableUsername -FirstName 'José' -LastName 'Núñez' -ExistingUsernames $existingUsernames
+
+        $username | Should -Be 'jnunez'
+        $username | Should -Match '^[a-z0-9]+$'
+    }
+
+    It 'keeps long usernames within 20 characters when adding collision counters' {
+        $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $baseUsername = ('a' + 'VeryVeryLongSurnameThatExceedsTheLimit').ToLowerInvariant().Substring(0, 20)
+        [void]$existingUsernames.Add($baseUsername)
+        [void]$existingUsernames.Add($baseUsername.Substring(0, 19) + '2')
+
+        $username = Get-AvailableUsername -FirstName 'A' -LastName 'VeryVeryLongSurnameThatExceedsTheLimit' -ExistingUsernames $existingUsernames
+
+        $username | Should -Be ($baseUsername.Substring(0, 19) + '3')
+        $username.Length | Should -BeLessOrEqual 20
+    }
+
     It 'skips CSV rows when required columns are missing' {
         'FirstName,LastName,Department,Title', 'Maria,Lopez,Finance,Accountant' |
             Set-Content -LiteralPath $script:CsvPath
