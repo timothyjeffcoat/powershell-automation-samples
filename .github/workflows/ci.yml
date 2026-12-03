@@ -2,18 +2,27 @@ name: ci
 
 on:
   push:
+    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
       - name: Lint
         shell: pwsh
         run: |
-          Install-Module PSScriptAnalyzer -Force
+          Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force
           $issues = Invoke-ScriptAnalyzer -Path ./src -Recurse
           $issues | Format-Table
           if ($issues) { exit 1 }
@@ -21,5 +30,13 @@ jobs:
       - name: Test
         shell: pwsh
         run: |
-          Install-Module Pester -Force -SkipPublisherCheck
-          Invoke-Pester ./Tests -CI
+          Install-Module Pester -RequiredVersion 5.9.1 -Force -SkipPublisherCheck
+          Invoke-Pester ./tests -CI
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results
+          path: testResults.xml
+          if-no-files-found: warn
