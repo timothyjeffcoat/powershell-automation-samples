@@ -269,6 +269,59 @@ Describe 'Onboarding module unit tests' {
             @(Get-DirectoryUser).Username | Should -Contain 'mlopez2'
         }
 
+        It 'skips for review when several records without EmployeeId share the name and start date' {
+            ConvertTo-Json -InputObject @(
+                @{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }
+                @{ Username = 'mlopez2'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }
+            ) | Set-Content -LiteralPath $script:DirectoryPath
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Skipped | Should -Be 1
+            $summary.AlreadyExists | Should -Be 0
+            $summary.Created | Should -Be 0
+            @(Get-DirectoryUser).Count | Should -Be 2
+            $log | Should -Match 'Row 1 skipped for review: name and start date match 2 directory record\(s\).*EmployeeIdBackfill\.ps1'
+        }
+
+        It 'skips for review every CSV row whose different EmployeeIds match one record without EmployeeId' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+                'E007,Maria,Lopez,IT,Technician,2026-11-16'
+            ) | Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Skipped | Should -Be 2
+            $summary.AlreadyExists | Should -Be 0
+            $summary.Created | Should -Be 0
+            $log | Should -Match 'Row 1 skipped for review: .*2 EmployeeId\(s\) in this CSV'
+            $log | Should -Match 'Row 2 skipped for review: .*2 EmployeeId\(s\) in this CSV'
+        }
+
+        It 'does not treat a repeated EmployeeId as ambiguous' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            ) | Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+
+            $summary.AlreadyExists | Should -Be 1
+            $summary.Skipped | Should -Be 1
+            Get-Content -LiteralPath $summary.LogPath -Raw | Should -Not -Match 'skipped for review'
+        }
+
         It 'skips a row with a blank EmployeeId' {
             'EmployeeId,FirstName,LastName,Department,Title,StartDate', ' ,Maria,Lopez,Finance,Accountant,2026-11-16' |
                 Set-Content -LiteralPath $script:CsvPath

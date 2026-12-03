@@ -282,7 +282,8 @@ function Invoke-Onboarding {
 
     $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $legacyIdentityKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    # Name + start date key -> number of directory records without an EmployeeId that share it.
+    $legacyRecordCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::Ordinal)
     foreach ($user in $directoryUsers) {
         if (-not [string]::IsNullOrWhiteSpace([string]$user.Username)) {
             [void]$existingUsernames.Add([string]$user.Username)
@@ -292,7 +293,9 @@ function Invoke-Onboarding {
         } else {
             $identityKey = Get-OnboardingIdentityKey -FirstName $user.FirstName -LastName $user.LastName -StartDate $user.StartDate
             if ($null -ne $identityKey) {
-                [void]$legacyIdentityKeys.Add($identityKey)
+                $count = 0
+                [void]$legacyRecordCounts.TryGetValue($identityKey, [ref]$count)
+                $legacyRecordCounts[$identityKey] = $count + 1
             }
         }
     }
@@ -307,6 +310,23 @@ function Invoke-Onboarding {
     $wouldCreate = 0
     $pendingUsers = [System.Collections.Generic.List[object]]::new()
     $rows = @(Import-Csv -LiteralPath $CsvPath)
+
+    # Key -> distinct EmployeeIds in this CSV that would fall back to that key.
+    # More than one means the CSV names several people for one legacy record.
+    $legacyKeyClaims = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.HashSet[string]]]::new([System.StringComparer]::Ordinal)
+    foreach ($row in $rows) {
+        $claimEmployeeId = ([string]$row.EmployeeId).Trim()
+        if (-not $claimEmployeeId -or $existingEmployeeIds.Contains($claimEmployeeId)) {
+            continue
+        }
+        $claimKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
+        if ($null -ne $claimKey -and $legacyRecordCounts.ContainsKey($claimKey)) {
+            if (-not $legacyKeyClaims.ContainsKey($claimKey)) {
+                $legacyKeyClaims[$claimKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            }
+            [void]$legacyKeyClaims[$claimKey].Add($claimEmployeeId)
+        }
+    }
 
     for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
         $row = $rows[$rowIndex]
@@ -334,7 +354,15 @@ function Invoke-Onboarding {
             }
 
             $identityKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
-            if ($legacyIdentityKeys.Contains($identityKey)) {
+            if ($legacyRecordCounts.ContainsKey($identityKey)) {
+                $matchingRecords = $legacyRecordCounts[$identityKey]
+                $claimingEmployeeIds = $legacyKeyClaims[$identityKey].Count
+                if ($matchingRecords -gt 1 -or $claimingEmployeeIds -gt 1) {
+                    # Guessing here could leave a real new hire without an account.
+                    $skipped++
+                    Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber skipped for review: name and start date match $matchingRecords directory record(s) without an EmployeeId and $claimingEmployeeIds EmployeeId(s) in this CSV, so the match is ambiguous. Backfill EmployeeIds with EmployeeIdBackfill.ps1, then rerun." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                    continue
+                }
                 $alreadyExists++
                 Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber already onboarded: matched a directory record without an EmployeeId by name and start date. Add EmployeeId '$employeeId' to that record." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
                 continue
