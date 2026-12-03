@@ -20,6 +20,17 @@ Run the onboarding process:
 .\src\Onboarding.ps1
 ```
 
+## Backfill EmployeeIds
+
+Directory records created before `EmployeeId` existed are matched by name and start date, which cannot tell apart two people with the same name and start date. Give those records an `EmployeeId` so every match is exact. Create a CSV with `Username` and `EmployeeId` columns, preview it, then apply it:
+
+```powershell
+.\src\EmployeeIdBackfill.ps1 -MappingCsvPath .\data\employee-ids.csv -WhatIf
+.\src\EmployeeIdBackfill.ps1 -MappingCsvPath .\data\employee-ids.csv
+```
+
+Existing `EmployeeId`s are never overwritten, an `EmployeeId` already owned by another record is never reused, and any `Username` or `EmployeeId` repeated in the mapping rejects those rows. Running the same mapping again changes nothing. The script writes a summary (`Updated`, `Unchanged`, `NotFound`, `Conflicts`, `Invalid`) and exits 1 if any row was not found, in conflict, or invalid.
+
 ## Quality Checks
 
 Install the exact tool versions used by CI for local checks:

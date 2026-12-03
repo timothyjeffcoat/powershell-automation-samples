@@ -405,4 +405,142 @@ function Invoke-Onboarding {
     }
 }
 
-Export-ModuleMember -Function Test-NewHireRow, Get-AvailableUsername, Invoke-Onboarding
+<#
+.SYNOPSIS
+    Adds EmployeeIds to directory records that do not have one.
+.DESCRIPTION
+    Reads a CSV with Username and EmployeeId columns and writes each EmployeeId
+    onto the directory record with that username. Existing EmployeeIds are never
+    overwritten, an EmployeeId already owned by another record is never reused,
+    and running the same mapping again changes nothing. Once every record has
+    an EmployeeId, Invoke-Onboarding no longer needs its name and start date
+    fallback.
+#>
+function Set-DirectoryEmployeeId {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    [OutputType([PSCustomObject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+        [string]$MappingCsvPath,
+
+        [Parameter(Mandatory)]
+        [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+        [string]$DirectoryPath
+    )
+
+    $ErrorActionPreference = 'Stop'
+    $DirectoryPath = [System.IO.Path]::GetFullPath($DirectoryPath)
+    $directoryUsers = Read-OnboardingDirectory -DirectoryPath $DirectoryPath
+    $rows = @(Import-Csv -LiteralPath $MappingCsvPath)
+
+    $usersByUsername = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $employeeIdOwners = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($user in $directoryUsers) {
+        $existingUsername = ([string]$user.Username).Trim()
+        if ($existingUsername) {
+            $usersByUsername[$existingUsername] = $user
+        }
+        $existingEmployeeId = ([string]$user.EmployeeId).Trim()
+        if ($existingEmployeeId) {
+            $employeeIdOwners[$existingEmployeeId] = $existingUsername
+        }
+    }
+
+    # A Username or EmployeeId listed more than once makes the mapping ambiguous,
+    # so every row that repeats one is rejected rather than letting the first win.
+    $usernameCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $employeeIdCounts = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $rows) {
+        $count = 0
+        $rowUsername = ([string]$row.Username).Trim()
+        if ($rowUsername) {
+            [void]$usernameCounts.TryGetValue($rowUsername, [ref]$count)
+            $usernameCounts[$rowUsername] = $count + 1
+        }
+        $count = 0
+        $rowEmployeeId = ([string]$row.EmployeeId).Trim()
+        if ($rowEmployeeId) {
+            [void]$employeeIdCounts.TryGetValue($rowEmployeeId, [ref]$count)
+            $employeeIdCounts[$rowEmployeeId] = $count + 1
+        }
+    }
+
+    $updated = 0
+    $wouldUpdate = 0
+    $unchanged = 0
+    $notFound = 0
+    $conflicts = 0
+    $invalid = 0
+    $pending = [System.Collections.Generic.List[object]]::new()
+
+    for ($rowIndex = 0; $rowIndex -lt $rows.Count; $rowIndex++) {
+        $rowNumber = $rowIndex + 1
+        $username = ([string]$rows[$rowIndex].Username).Trim()
+        $employeeId = ([string]$rows[$rowIndex].EmployeeId).Trim()
+
+        if (-not $username -or -not $employeeId) {
+            $invalid++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber invalid: Username and EmployeeId are required."
+            continue
+        }
+        if ($usernameCounts[$username] -gt 1 -or $employeeIdCounts[$employeeId] -gt 1) {
+            $invalid++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber invalid: Username '$username' or EmployeeId '$employeeId' appears more than once in the mapping."
+            continue
+        }
+        if (-not $usersByUsername.ContainsKey($username)) {
+            $notFound++
+            Write-OnboardingLog -Level 'WARN' -Message "Row ${rowNumber}: no directory record has Username '$username'."
+            continue
+        }
+
+        $user = $usersByUsername[$username]
+        $currentEmployeeId = ([string]$user.EmployeeId).Trim()
+        if ($currentEmployeeId -eq $employeeId) {
+            $unchanged++
+            Write-OnboardingLog -Message "Row ${rowNumber}: '$username' already has EmployeeId '$employeeId'."
+            continue
+        }
+        if ($currentEmployeeId) {
+            $conflicts++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber conflict: '$username' already has EmployeeId '$currentEmployeeId'; not overwritten with '$employeeId'."
+            continue
+        }
+        if ($employeeIdOwners.ContainsKey($employeeId)) {
+            $conflicts++
+            Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber conflict: EmployeeId '$employeeId' already belongs to '$($employeeIdOwners[$employeeId])'."
+            continue
+        }
+
+        $pending.Add([PSCustomObject]@{ User = $user; Username = $username; EmployeeId = $employeeId })
+    }
+
+    if ($pending.Count -gt 0) {
+        if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add EmployeeId to $($pending.Count) record(s)") {
+            foreach ($change in $pending) {
+                $change.User['EmployeeId'] = $change.EmployeeId
+            }
+            Write-OnboardingDirectory -DirectoryPath $DirectoryPath -Users $directoryUsers
+            $updated = $pending.Count
+            foreach ($change in $pending) {
+                Write-OnboardingLog -Message "Set EmployeeId '$($change.EmployeeId)' on '$($change.Username)'."
+            }
+        } elseif ($WhatIfPreference) {
+            $wouldUpdate = $pending.Count
+        } else {
+            Write-OnboardingLog -Level 'WARN' -Message 'Directory update was declined; no EmployeeIds were written.'
+        }
+    }
+
+    [PSCustomObject]@{
+        Updated     = $updated
+        WouldUpdate = $wouldUpdate
+        Unchanged   = $unchanged
+        NotFound    = $notFound
+        Conflicts   = $conflicts
+        Invalid     = $invalid
+    }
+}
+
+Export-ModuleMember -Function Test-NewHireRow, Get-AvailableUsername, Invoke-Onboarding, Set-DirectoryEmployeeId

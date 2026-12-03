@@ -23,10 +23,23 @@ Describe 'Onboarding tests' {
             & $script:OnboardingScriptPath @parameters
         }
 
-        # Runs the CLI in a child pwsh, the way a scheduled task would, and
-        # captures what the host would display plus the process exit code.
         function Invoke-OnboardingProcess {
             param([string[]]$ExtraArguments = @())
+
+            Invoke-ScriptProcess -ScriptPath $script:OnboardingScriptPath -Arguments (@(
+                    '-CsvPath', $script:CsvPath,
+                    '-DirectoryPath', $script:DirectoryPath,
+                    '-LogDir', $script:LogDir
+                ) + $ExtraArguments)
+        }
+
+        # Runs a CLI script in a child pwsh, the way a scheduled task would, and
+        # captures what the host would display plus the process exit code.
+        function Invoke-ScriptProcess {
+            param(
+                [string]$ScriptPath,
+                [string[]]$Arguments = @()
+            )
 
             $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
             $startInfo.UseShellExecute = $false
@@ -34,13 +47,7 @@ Describe 'Onboarding tests' {
             $startInfo.RedirectStandardError = $true
             # Hosted CI runners render formatted output with ANSI colour codes.
             $startInfo.Environment['NO_COLOR'] = '1'
-            $arguments = @(
-                '-NoProfile', '-NonInteractive', '-File', $script:OnboardingScriptPath,
-                '-CsvPath', $script:CsvPath,
-                '-DirectoryPath', $script:DirectoryPath,
-                '-LogDir', $script:LogDir
-            ) + $ExtraArguments
-            foreach ($argument in $arguments) {
+            foreach ($argument in @('-NoProfile', '-NonInteractive', '-File', $ScriptPath) + $Arguments) {
                 $startInfo.ArgumentList.Add($argument)
             }
 
@@ -51,7 +58,7 @@ Describe 'Onboarding tests' {
                 $standardError = $process.StandardError.ReadToEndAsync()
                 if (-not $process.WaitForExit(60000)) {
                     $process.Kill($true)
-                    throw 'Onboarding.ps1 did not exit within 60 seconds.'
+                    throw "$(Split-Path -Leaf $ScriptPath) did not exit within 60 seconds."
                 }
                 # Strip any remaining ANSI escape sequences so assertions do not
                 # depend on how the host renders colour.
@@ -228,6 +235,44 @@ Describe 'Onboarding tests' {
             $secondSummary.Skipped | Should -Be 0
             $users.Count | Should -Be 1
             $users[0].EmployeeId | Should -Be 'E001'
+        }
+    }
+
+    Context 'EmployeeId backfill script' {
+        BeforeAll {
+            $script:BackfillScriptPath = Join-Path $PSScriptRoot '..\src\EmployeeIdBackfill.ps1'
+        }
+
+        BeforeEach {
+            $script:MappingPath = Join-Path $script:TestRoot 'employee-ids.csv'
+            ConvertTo-Json -InputObject @(
+                @{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez' }
+                @{ Username = 'jchen'; EmployeeId = 'E002' }
+            ) | Set-Content -LiteralPath $script:DirectoryPath
+        }
+
+        It 'exits 0 after a clean backfill and changes nothing under -WhatIf' {
+            'Username,EmployeeId', 'mlopez,E001' | Set-Content -LiteralPath $script:MappingPath
+            $before = Get-Content -LiteralPath $script:DirectoryPath -Raw
+
+            $preview = Invoke-ScriptProcess -ScriptPath $script:BackfillScriptPath -Arguments @('-MappingCsvPath', $script:MappingPath, '-DirectoryPath', $script:DirectoryPath, '-WhatIf')
+            $afterPreview = Get-Content -LiteralPath $script:DirectoryPath -Raw
+            $run = Invoke-ScriptProcess -ScriptPath $script:BackfillScriptPath -Arguments @('-MappingCsvPath', $script:MappingPath, '-DirectoryPath', $script:DirectoryPath)
+
+            $preview.ExitCode | Should -Be 0
+            $preview.Output | Should -Match 'WouldUpdate\s*:\s*1'
+            $afterPreview | Should -BeExactly $before
+            $run.ExitCode | Should -Be 0
+            $run.Output | Should -Match 'Updated\s*:\s*1'
+        }
+
+        It 'exits 1 when a row conflicts with an existing EmployeeId' {
+            'Username,EmployeeId', 'jchen,E999' | Set-Content -LiteralPath $script:MappingPath
+
+            $result = Invoke-ScriptProcess -ScriptPath $script:BackfillScriptPath -Arguments @('-MappingCsvPath', $script:MappingPath, '-DirectoryPath', $script:DirectoryPath)
+
+            $result.ExitCode | Should -Be 1
+            $result.Output | Should -Match 'Conflicts\s*:\s*1'
         }
     }
 }
