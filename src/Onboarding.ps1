@@ -29,15 +29,13 @@ $invokeParameters = @{
     LogDir           = $LogDir
     DepartmentGroups = $departmentGroups
 }
+# Common parameters are not exposed as variables ($WhatIf, $InformationAction
+# do not exist), so forward the values the caller actually bound.
 $commonParameters = @{}
-if ($PSBoundParameters.ContainsKey('WhatIf')) {
-    $commonParameters.WhatIf = $WhatIf
-}
-if ($PSBoundParameters.ContainsKey('Confirm')) {
-    $commonParameters.Confirm = $Confirm
-}
-if ($PSBoundParameters.ContainsKey('InformationAction')) {
-    $commonParameters.InformationAction = $InformationAction
+foreach ($name in @('WhatIf', 'Confirm', 'InformationAction')) {
+    if ($PSBoundParameters.ContainsKey($name)) {
+        $commonParameters[$name] = $PSBoundParameters[$name]
+    }
 }
 
 $summary = Invoke-Onboarding @invokeParameters @commonParameters

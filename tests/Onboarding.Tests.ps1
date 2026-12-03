@@ -22,6 +22,44 @@ Describe 'Onboarding tests' {
 
             & $script:OnboardingScriptPath @parameters
         }
+
+        # Runs the CLI in a child pwsh, the way a scheduled task would, and
+        # captures what the host would display plus the process exit code.
+        function Invoke-OnboardingProcess {
+            param([string[]]$ExtraArguments = @())
+
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            $arguments = @(
+                '-NoProfile', '-NonInteractive', '-File', $script:OnboardingScriptPath,
+                '-CsvPath', $script:CsvPath,
+                '-DirectoryPath', $script:DirectoryPath,
+                '-LogDir', $script:LogDir
+            ) + $ExtraArguments
+            foreach ($argument in $arguments) {
+                $startInfo.ArgumentList.Add($argument)
+            }
+
+            $process = [System.Diagnostics.Process]::Start($startInfo)
+            try {
+                # Read both streams asynchronously so a full pipe buffer cannot deadlock the child.
+                $standardOutput = $process.StandardOutput.ReadToEndAsync()
+                $standardError = $process.StandardError.ReadToEndAsync()
+                if (-not $process.WaitForExit(60000)) {
+                    $process.Kill($true)
+                    throw 'Onboarding.ps1 did not exit within 60 seconds.'
+                }
+                [PSCustomObject]@{
+                    ExitCode = $process.ExitCode
+                    Output   = $standardOutput.GetAwaiter().GetResult()
+                    Error    = $standardError.GetAwaiter().GetResult()
+                }
+            } finally {
+                $process.Dispose()
+            }
+        }
     }
 
     BeforeEach {
@@ -108,6 +146,40 @@ Describe 'Onboarding tests' {
             Test-Path -LiteralPath $script:LogDir | Should -BeFalse
         }
 
+        It 'forwards -InformationAction Continue so log lines reach the caller' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $output = @(& $script:OnboardingScriptPath -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -InformationAction Continue 6>&1)
+            $messages = @($output | Where-Object { $_ -is [System.Management.Automation.InformationRecord] } | ForEach-Object { [string]$_.MessageData })
+
+            ($messages -join "`n") | Should -Match "Prepared user 'mlopez'"
+            ($messages -join "`n") | Should -Match 'Onboarding summary'
+        }
+
+        It 'honors -WhatIf together with -InformationAction SilentlyContinue' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            # SilentlyContinue hides information records from the host but they are
+            # still written to stream 6, so assert on what a scheduled task would see.
+            $result = Invoke-OnboardingProcess -ExtraArguments @('-WhatIf', '-InformationAction', 'SilentlyContinue')
+
+            $result.ExitCode | Should -Be 0
+            $result.Error | Should -BeNullOrEmpty
+            $result.Output | Should -Not -Match 'Prepared user'
+            $result.Output | Should -Not -Match 'Onboarding summary'
+            $result.Output | Should -Match 'WouldCreate\s*:\s*1'
+            (Get-Content -LiteralPath $script:DirectoryPath -Raw).Trim() | Should -Be '[]'
+            Test-Path -LiteralPath $script:LogDir | Should -BeFalse
+        }
+
         It 'returns a non-zero process exit code when a row fails' {
             Write-TestCsv @(
                 'EmployeeId,FirstName,LastName,Department,Title,StartDate',
@@ -115,31 +187,23 @@ Describe 'Onboarding tests' {
             )
             '[]' | Set-Content -LiteralPath $script:DirectoryPath
 
-            $startInfo = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
-            $startInfo.UseShellExecute = $false
-            foreach ($argument in @(
-                    '-NoProfile',
-                    '-File',
-                    $script:OnboardingScriptPath,
-                    '-CsvPath',
-                    $script:CsvPath,
-                    '-DirectoryPath',
-                    $script:DirectoryPath,
-                    '-LogDir',
-                    $script:LogDir
-                )) {
-                $startInfo.ArgumentList.Add($argument)
-            }
+            $result = Invoke-OnboardingProcess
 
-            $process = [System.Diagnostics.Process]::Start($startInfo)
-            try {
-                $process.WaitForExit()
-                $exitCode = $process.ExitCode
-            } finally {
-                $process.Dispose()
-            }
+            $result.ExitCode | Should -Be 1
+            $result.Output | Should -Match 'Failed\s*:\s*1'
+        }
 
-            $exitCode | Should -Be 1
+        It 'returns a zero process exit code when every row succeeds' {
+            Write-TestCsv @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate',
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            )
+            '[]' | Set-Content -LiteralPath $script:DirectoryPath
+
+            $result = Invoke-OnboardingProcess
+
+            $result.ExitCode | Should -Be 0
+            $result.Output | Should -Match 'Created\s*:\s*1'
         }
 
         It 'skips an employee already present when the same CSV runs twice' {
