@@ -49,7 +49,13 @@ Describe 'Onboarding module unit tests' {
     It 'does not write users when directory confirmation is declined' {
         'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
             Set-Content -LiteralPath $script:CsvPath
+        # Accept the log file prompt, decline only the directory write.
         Mock Test-OnboardingShouldProcess -ModuleName Onboarding {
+            $true
+        }
+        Mock Test-OnboardingShouldProcess -ModuleName Onboarding -ParameterFilter {
+            $Action -like 'Add *'
+        } {
             $false
         }
 
@@ -57,7 +63,45 @@ Describe 'Onboarding module unit tests' {
         $users = @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
 
         $users.Count | Should -Be 0
+        $summary.Created | Should -Be 0
         $summary.Skipped | Should -Be 1
+        $summary.LogPath | Should -Exist
+        Get-Content -LiteralPath $summary.LogPath -Raw | Should -Match 'Directory update was declined'
+        Should -Invoke Test-OnboardingShouldProcess -ModuleName Onboarding -Times 1 -Exactly -ParameterFilter {
+            $Action -like 'Add *'
+        }
+    }
+
+    It 'asks only its own prompts under -Confirm and writes once they are approved' {
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+            Set-Content -LiteralPath $script:CsvPath
+        # Approve both of the module's own prompts. Any nested cmdlet prompt
+        # (New-Item, Add-Content, Set-Content, Move-Item) would fail here because
+        # the test host cannot answer it.
+        Mock Test-OnboardingShouldProcess -ModuleName Onboarding {
+            $true
+        }
+
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -Confirm -InformationAction SilentlyContinue
+
+        $summary.Created | Should -Be 1
+        @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json).Count | Should -Be 1
+        Get-Content -LiteralPath $summary.LogPath -Raw | Should -Match "Added 1 user\(s\)"
+        Should -Invoke Test-OnboardingShouldProcess -ModuleName Onboarding -Times 2 -Exactly
+    }
+
+    It 'writes neither the log nor the directory when every prompt is declined' {
+        'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+            Set-Content -LiteralPath $script:CsvPath
+        Mock Test-OnboardingShouldProcess -ModuleName Onboarding {
+            $false
+        }
+
+        $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -Confirm -InformationAction SilentlyContinue
+
+        @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json).Count | Should -Be 0
+        $summary.Skipped | Should -Be 1
+        $summary.LogPath | Should -BeNullOrEmpty
         Test-Path -LiteralPath $script:LogDir | Should -BeFalse
     }
 

@@ -31,7 +31,7 @@ function Write-OnboardingLog {
     $logMessage = "$timestamp [$Level] $Message"
     Write-Information $logMessage
     if ($WriteToLogFile) {
-        Add-Content -LiteralPath $LogFilePath -Value $logMessage
+        Add-Content -LiteralPath $LogFilePath -Value $logMessage -Confirm:$false
     }
 }
 
@@ -219,8 +219,8 @@ function Invoke-Onboarding {
     $logFilePath = Join-Path $LogDir ("onboarding_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
     $writeToLogFile = Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $logFilePath -Action 'Create timestamped onboarding log'
     if ($writeToLogFile) {
-        New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
-        New-Item -ItemType File -Path $logFilePath -Force | Out-Null
+        New-Item -ItemType Directory -Path $LogDir -Force -Confirm:$false | Out-Null
+        New-Item -ItemType File -Path $logFilePath -Force -Confirm:$false | Out-Null
     }
 
     $directoryUsers = @()
@@ -328,12 +328,12 @@ function Invoke-Onboarding {
             try {
                 $directoryParent = Split-Path -Parent $DirectoryPath
                 if (-not (Test-Path -LiteralPath $directoryParent -PathType Container)) {
-                    New-Item -ItemType Directory -Path $directoryParent -Force | Out-Null
+                    New-Item -ItemType Directory -Path $directoryParent -Force -Confirm:$false | Out-Null
                 }
                 $updatedDirectory = @($directoryUsers) + $pendingUsers.ToArray()
                 $updatedJson = ConvertTo-Json -InputObject $updatedDirectory -Depth 10
-                Set-Content -LiteralPath $temporaryPath -Value $updatedJson -Encoding utf8
-                Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force
+                Set-Content -LiteralPath $temporaryPath -Value $updatedJson -Encoding utf8 -Confirm:$false
+                Move-Item -LiteralPath $temporaryPath -Destination $DirectoryPath -Force -Confirm:$false
                 $created = $pendingUsers.Count
                 Write-OnboardingLog -Message "Added $created user(s) to '$DirectoryPath'." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
             } catch {
@@ -341,7 +341,7 @@ function Invoke-Onboarding {
                 Write-OnboardingLog -Level 'ERROR' -Message "Could not update directory '$DirectoryPath': $($_.Exception.Message)" -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
             } finally {
                 if (Test-Path -LiteralPath $temporaryPath) {
-                    Remove-Item -LiteralPath $temporaryPath -Force
+                    Remove-Item -LiteralPath $temporaryPath -Force -Confirm:$false
                 }
             }
         } elseif ($WhatIfPreference) {
