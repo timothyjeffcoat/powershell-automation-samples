@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/timothyjeffcoat/powershell-automation-samples/actions/workflows/ci.yml/badge.svg)](https://github.com/timothyjeffcoat/powershell-automation-samples/actions/workflows/ci.yml)
 
-A PowerShell script that reads new-hire rows from `data/new-hires.csv`, validates each row, generates unique usernames and `@example.gov` email addresses, maps departments to security groups, and adds valid users to `data/directory.json`. Invalid rows are logged and skipped so processing can continue. Each run prints a created, skipped, and failed summary and writes a timestamped log.
+A PowerShell onboarding module and CLI that reads new-hire rows from `data/new-hires.csv`, validates each row, generates unique usernames and `@example.gov` email addresses, maps departments to security groups, and adds valid users to `data/directory.json`. Invalid rows are logged and skipped so processing can continue. Each run prints a created, skipped, and failed summary and writes a timestamped log.
 
 ## Run
 
@@ -20,11 +20,11 @@ Run the onboarding process:
 
 ## Quality Checks
 
-Install the tools for local checks:
+Install the exact tool versions used by CI for local checks:
 
 ```powershell
-Install-Module PSScriptAnalyzer -Scope CurrentUser
-Install-Module Pester -Scope CurrentUser -Force -SkipPublisherCheck
+Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Scope CurrentUser -Force
+Install-Module Pester -RequiredVersion 5.9.1 -Scope CurrentUser -Force -SkipPublisherCheck
 ```
 
 Lint the scripts. Any analyzer finding causes the CI lint step to fail:
