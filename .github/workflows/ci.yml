@@ -23,23 +23,9 @@ jobs:
         shell: pwsh
         run: |
           Install-Module PSScriptAnalyzer -RequiredVersion 1.25.0 -Force
-          # PSScriptAnalyzer 1.25.0's PSUseCorrectCasing rule intermittently crashes
-          # (NullReferenceException, or "Get-Command is not recognized") from a race in
-          # its command lookup. Retry crashes only; any finding still fails the step.
-          # Tracked upstream, unfixed as of 1.25.0 (the latest release):
-          #   https://github.com/PowerShell/PSScriptAnalyzer/issues/1708
-          #   https://github.com/PowerShell/PSScriptAnalyzer/issues/2205
-          # Remove this retry when a release that fixes them is pinned.
-          $issues = $null
-          foreach ($attempt in 1..3) {
-            try {
-              $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 -ErrorAction Stop)
-              break
-            } catch {
-              Write-Warning "PSScriptAnalyzer attempt $attempt crashed: $($_.Exception.Message)"
-              if ($attempt -eq 3) { throw }
-            }
-          }
+          # -ErrorAction Stop: an analyzer crash fails the step instead of looking
+          # like a clean run with no findings.
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1 -ErrorAction Stop)
           $issues | Format-Table
           if ($issues.Count -gt 0) { exit 1 }
 

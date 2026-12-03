@@ -110,7 +110,7 @@ Lint the scripts. Any analyzer finding causes the CI lint step to fail:
 Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1
 ```
 
-`PSScriptAnalyzerSettings.psd1` keeps the analyzer's default rules and adds the formatting rules, which are off by default: brace placement, four-space indentation, whitespace, and cmdlet casing. The `-Settings` argument is required because `Invoke-ScriptAnalyzer` does not discover the file on its own.
+`PSScriptAnalyzerSettings.psd1` keeps the analyzer's default rules and adds the formatting rules, which are off by default: brace placement, four-space indentation, and whitespace. The cmdlet casing rule (`PSUseCorrectCasing`) is deliberately left off because it makes the analyzer intermittently crash or hang ([#1708](https://github.com/PowerShell/PSScriptAnalyzer/issues/1708), [#2205](https://github.com/PowerShell/PSScriptAnalyzer/issues/2205)); the settings file says when to turn it back on. The `-Settings` argument is required because `Invoke-ScriptAnalyzer` does not discover the file on its own.
 
 Run the Pester tests from the project directory:
 
