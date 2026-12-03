@@ -37,7 +37,7 @@ function Test-NewHireRow {
 
     if ($null -eq $Row) {
         $errors.Add('Row cannot be null.')
-        return ,$errors.ToArray()
+        return , $errors.ToArray()
     }
 
     foreach ($field in @('EmployeeId', 'FirstName', 'LastName', 'Department', 'StartDate')) {
@@ -70,7 +70,7 @@ function Test-NewHireRow {
         }
     }
 
-    return ,$errors.ToArray()
+    return , $errors.ToArray()
 }
 
 <#

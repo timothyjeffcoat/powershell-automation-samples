@@ -107,7 +107,9 @@ Describe 'Onboarding module unit tests' {
     It 'strips diacritics to produce an ASCII username' {
         $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-        $username = Get-AvailableUsername -FirstName 'José' -LastName 'Núñez' -ExistingUsernames $existingUsernames
+        $firstName = 'Jos' + [char]0x00E9
+        $lastName = 'N' + [char]0x00FA + [char]0x00F1 + 'ez'
+        $username = Get-AvailableUsername -FirstName $firstName -LastName $lastName -ExistingUsernames $existingUsernames
 
         $username | Should -Be 'jnunez'
         $username | Should -Match '^[a-z0-9]+$'

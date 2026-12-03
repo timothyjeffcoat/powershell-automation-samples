@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 <#
 .SYNOPSIS
     Creates user accounts from an HR new-hire csv.
@@ -22,9 +24,9 @@ $departmentGroups = @{
 Import-Module -Name (Join-Path $PSScriptRoot 'Onboarding.psm1') -Force
 
 $invokeParameters = @{
-    CsvPath         = $CsvPath
-    DirectoryPath   = $DirectoryPath
-    LogDir          = $LogDir
+    CsvPath          = $CsvPath
+    DirectoryPath    = $DirectoryPath
+    LogDir           = $LogDir
     DepartmentGroups = $departmentGroups
 }
 $commonParameters = @{}
