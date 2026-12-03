@@ -103,6 +103,22 @@ function Get-AvailableUsername {
     return $username
 }
 
+function Test-OnboardingShouldProcess {
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory)]
+        [System.Management.Automation.PSCmdlet]$Cmdlet,
+
+        [Parameter(Mandatory)]
+        [string]$Target,
+
+        [Parameter(Mandatory)]
+        [string]$Action
+    )
+
+    return $Cmdlet.ShouldProcess($Target, $Action)
+}
+
 <#
 .SYNOPSIS
     Processes a new-hire CSV and merges valid users into the directory.
@@ -130,7 +146,7 @@ function Invoke-Onboarding {
     $LogDir = [System.IO.Path]::GetFullPath($LogDir)
 
     $logFilePath = Join-Path $LogDir ("onboarding_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
-    $writeToLogFile = $PSCmdlet.ShouldProcess($logFilePath, 'Create timestamped onboarding log')
+    $writeToLogFile = Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $logFilePath -Action 'Create timestamped onboarding log'
     if ($writeToLogFile) {
         New-Item -ItemType Directory -Path $LogDir -Force | Out-Null
         New-Item -ItemType File -Path $logFilePath -Force | Out-Null
@@ -198,7 +214,7 @@ function Invoke-Onboarding {
     }
 
     if ($pendingUsers.Count -gt 0) {
-        if ($PSCmdlet.ShouldProcess($DirectoryPath, "Add $($pendingUsers.Count) user(s) to directory")) {
+        if (Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $DirectoryPath -Action "Add $($pendingUsers.Count) user(s) to directory") {
             $temporaryPath = "$DirectoryPath.$([guid]::NewGuid().ToString('N')).tmp"
             try {
                 $directoryParent = Split-Path -Parent $DirectoryPath
