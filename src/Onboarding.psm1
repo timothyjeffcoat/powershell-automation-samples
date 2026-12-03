@@ -115,6 +115,35 @@ function Get-AvailableUsername {
     return $username
 }
 
+# Builds a case-insensitive name + start date key used to recognize directory
+# records created before EmployeeId existed. Returns $null when any part is
+# missing, so incomplete records never match.
+function Get-OnboardingIdentityKey {
+    param(
+        [AllowNull()]
+        [object]$FirstName,
+
+        [AllowNull()]
+        [object]$LastName,
+
+        [AllowNull()]
+        [object]$StartDate
+    )
+
+    $parts = @([string]$FirstName, [string]$LastName, [string]$StartDate) | ForEach-Object { $_.Trim() }
+    if (@($parts | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count -gt 0) {
+        return $null
+    }
+
+    # Compare dates by value so 2026-11-16 and 11/16/2026 match.
+    $parsedDate = [datetime]::MinValue
+    if ([datetime]::TryParse($parts[2], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$parsedDate)) {
+        $parts[2] = $parsedDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    }
+
+    return ($parts -join '|').ToLowerInvariant()
+}
+
 function Test-OnboardingShouldProcess {
     [CmdletBinding(SupportsShouldProcess = $true)]
     param(
@@ -183,16 +212,26 @@ function Invoke-Onboarding {
 
     $existingUsernames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $existingEmployeeIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $legacyIdentityKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($user in $directoryUsers) {
         if (-not [string]::IsNullOrWhiteSpace([string]$user.Username)) {
             [void]$existingUsernames.Add([string]$user.Username)
         }
         if (-not [string]::IsNullOrWhiteSpace([string]$user.EmployeeId)) {
             [void]$existingEmployeeIds.Add(([string]$user.EmployeeId).Trim())
+        } else {
+            $identityKey = Get-OnboardingIdentityKey -FirstName $user.FirstName -LastName $user.LastName -StartDate $user.StartDate
+            if ($null -ne $identityKey) {
+                [void]$legacyIdentityKeys.Add($identityKey)
+            }
         }
     }
 
+    # EmployeeId -> first CSV row number, to report duplicates within one file.
+    $csvEmployeeIds = [System.Collections.Generic.Dictionary[string, int]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
     $created = 0
+    $alreadyExists = 0
     $skipped = 0
     $failed = 0
     $wouldCreate = 0
@@ -209,10 +248,25 @@ function Invoke-Onboarding {
                 continue
             }
 
+            $rowNumber = $rowIndex + 1
             $employeeId = $row.EmployeeId.Trim()
-            if ($existingEmployeeIds.Contains($employeeId)) {
+            if ($csvEmployeeIds.ContainsKey($employeeId)) {
                 $skipped++
-                Write-OnboardingLog -Level 'WARN' -Message "Row $($rowIndex + 1) skipped: EmployeeId '$employeeId' is already in the directory or this CSV." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber skipped: EmployeeId '$employeeId' duplicates row $($csvEmployeeIds[$employeeId]) in this CSV." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+            $csvEmployeeIds[$employeeId] = $rowNumber
+
+            if ($existingEmployeeIds.Contains($employeeId)) {
+                $alreadyExists++
+                Write-OnboardingLog -Message "Row $rowNumber already onboarded: EmployeeId '$employeeId' is in the directory." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
+                continue
+            }
+
+            $identityKey = Get-OnboardingIdentityKey -FirstName $row.FirstName -LastName $row.LastName -StartDate $row.StartDate
+            if ($legacyIdentityKeys.Contains($identityKey)) {
+                $alreadyExists++
+                Write-OnboardingLog -Level 'WARN' -Message "Row $rowNumber already onboarded: matched a directory record without an EmployeeId by name and start date. Add EmployeeId '$employeeId' to that record." -LogFilePath $logFilePath -WriteToLogFile $writeToLogFile
                 continue
             }
 
@@ -274,6 +328,7 @@ function Invoke-Onboarding {
     if ($WhatIfPreference) {
         Write-Information "Would create: $wouldCreate"
     }
+    Write-Information "Already exists: $alreadyExists"
     Write-Information "Skipped: $skipped"
     Write-Information "Failed: $failed"
     if ($writeToLogFile) {
@@ -283,11 +338,12 @@ function Invoke-Onboarding {
     }
 
     [PSCustomObject]@{
-        Created     = $created
-        WouldCreate = $wouldCreate
-        Skipped     = $skipped
-        Failed      = $failed
-        LogPath     = if ($writeToLogFile) { $logFilePath } else { $null }
+        Created       = $created
+        WouldCreate   = $wouldCreate
+        AlreadyExists = $alreadyExists
+        Skipped       = $skipped
+        Failed        = $failed
+        LogPath       = if ($writeToLogFile) { $logFilePath } else { $null }
     }
 }
 

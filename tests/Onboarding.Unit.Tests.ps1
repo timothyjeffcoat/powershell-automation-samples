@@ -127,6 +127,98 @@ Describe 'Onboarding module unit tests' {
         $username.Length | Should -BeLessOrEqual 20
     }
 
+    Context 'Idempotency' {
+        BeforeAll {
+            function Invoke-OnboardingQuietly {
+                Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath $script:DirectoryPath -LogDir $script:LogDir -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+            }
+
+            function Get-DirectoryUser {
+                @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json)
+            }
+        }
+
+        It 'matches EmployeeId without regard to case or surrounding whitespace' {
+            ConvertTo-Json -InputObject @(@{ EmployeeId = 'e001'; Username = 'mlopez' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', ' E001 ,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+
+            $summary.AlreadyExists | Should -Be 1
+            $summary.Created | Should -Be 0
+            @(Get-DirectoryUser).Count | Should -Be 1
+        }
+
+        It 'skips a repeated EmployeeId within one CSV as invalid data' {
+            @(
+                'EmployeeId,FirstName,LastName,Department,Title,StartDate'
+                'E001,Maria,Lopez,Finance,Accountant,2026-11-16'
+                'e001,Maria,Lopez,Finance,Accountant,2026-11-16'
+            ) | Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Created | Should -Be 1
+            $summary.Skipped | Should -Be 1
+            $summary.AlreadyExists | Should -Be 0
+            $log | Should -Match "Row 2 skipped: EmployeeId 'e001' duplicates row 1"
+        }
+
+        It 'recognizes a directory record without EmployeeId by name and start date' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2026-11-16' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001, maria ,LOPEZ,Finance,Accountant,11/16/2026' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.AlreadyExists | Should -Be 1
+            $summary.Created | Should -Be 0
+            @(Get-DirectoryUser).Count | Should -Be 1
+            $log | Should -Match "\[WARN\] Row 1 already onboarded: matched a directory record without an EmployeeId.*Add EmployeeId 'E001'"
+        }
+
+        It 'creates a new hire who shares a name but not a start date with a directory record without EmployeeId' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2020-01-06' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+
+            $summary.Created | Should -Be 1
+            $summary.AlreadyExists | Should -Be 0
+            @(Get-DirectoryUser).Username | Should -Contain 'mlopez2'
+        }
+
+        It 'skips a row with a blank EmployeeId' {
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', ' ,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+            $log = Get-Content -LiteralPath $summary.LogPath -Raw
+
+            $summary.Skipped | Should -Be 1
+            $summary.Created | Should -Be 0
+            $log | Should -Match 'EmployeeId is required'
+        }
+
+        It 'skips every row when the EmployeeId column is missing' {
+            'FirstName,LastName,Department,Title,StartDate', 'Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-OnboardingQuietly
+
+            $summary.Skipped | Should -Be 1
+            $summary.Created | Should -Be 0
+            @(Get-DirectoryUser).Count | Should -Be 0
+        }
+    }
+
     It 'skips CSV rows when required columns are missing' {
         'EmployeeId,FirstName,LastName,Department,Title', 'E001,Maria,Lopez,Finance,Accountant' |
             Set-Content -LiteralPath $script:CsvPath

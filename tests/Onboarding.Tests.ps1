@@ -219,7 +219,8 @@ Describe 'Onboarding tests' {
 
             $firstSummary.Created | Should -Be 1
             $secondSummary.Created | Should -Be 0
-            $secondSummary.Skipped | Should -Be 1
+            $secondSummary.AlreadyExists | Should -Be 1
+            $secondSummary.Skipped | Should -Be 0
             $users.Count | Should -Be 1
             $users[0].EmployeeId | Should -Be 'E001'
         }
