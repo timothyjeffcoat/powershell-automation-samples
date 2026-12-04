@@ -1,4 +1,4 @@
-Describe 'Onboarding tests' {
+Describe 'Onboarding integration tests' {
     BeforeAll {
         $script:OnboardingScriptPath = Join-Path $PSScriptRoot '..\src\Onboarding.ps1'
 
