@@ -492,4 +492,56 @@ Describe 'Onboarding module unit tests' {
             Get-Content -LiteralPath $summary.LogPath -Raw | Should -Not -Match 'without an EmployeeId'
         }
     }
+
+    # Set-Location does not move the process working directory, so a path made
+    # absolute with [System.IO.Path]::GetFullPath lands in the wrong folder.
+    Context 'Relative paths after Set-Location' {
+        BeforeEach {
+            $script:ProcessDirectory = Join-Path $script:TestRoot 'process-directory'
+            New-Item -ItemType Directory -Path $script:ProcessDirectory | Out-Null
+            $script:OriginalProcessDirectory = [System.Environment]::CurrentDirectory
+            [System.Environment]::CurrentDirectory = $script:ProcessDirectory
+            Push-Location -LiteralPath $script:TestRoot
+        }
+
+        AfterEach {
+            Pop-Location
+            [System.Environment]::CurrentDirectory = $script:OriginalProcessDirectory
+        }
+
+        It 'resolves relative onboarding paths against the PowerShell location' {
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-Onboarding -CsvPath './new-hires.csv' -DirectoryPath './directory.json' -LogDir './logs' -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+
+            $summary.Created | Should -Be 1
+            @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json).Username | Should -Be 'mlopez'
+            $summary.LogPath | Should -BeLike (Join-Path $script:LogDir '*')
+            Get-ChildItem -LiteralPath $script:ProcessDirectory | Should -BeNullOrEmpty
+        }
+
+        It 'writes a relative directory and log path beside the CSV instead of the process directory' {
+            'EmployeeId,FirstName,LastName,Department,Title,StartDate', 'E001,Maria,Lopez,Finance,Accountant,2026-11-16' |
+                Set-Content -LiteralPath $script:CsvPath
+
+            $summary = Invoke-Onboarding -CsvPath $script:CsvPath -DirectoryPath './directory.json' -LogDir './logs' -DepartmentGroups $script:DepartmentGroups -InformationAction SilentlyContinue
+
+            $summary.Created | Should -Be 1
+            @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json).Username | Should -Be 'mlopez'
+            Get-ChildItem -LiteralPath $script:ProcessDirectory | Should -BeNullOrEmpty
+        }
+
+        It 'resolves a relative backfill directory path against the PowerShell location' {
+            ConvertTo-Json -InputObject @(@{ Username = 'mlopez'; FirstName = 'Maria'; LastName = 'Lopez'; StartDate = '2020-01-06' }) |
+                Set-Content -LiteralPath $script:DirectoryPath
+            'Username,EmployeeId', 'mlopez,E001' | Set-Content -LiteralPath (Join-Path $script:TestRoot 'employee-ids.csv')
+
+            $summary = Set-DirectoryEmployeeId -MappingCsvPath './employee-ids.csv' -DirectoryPath './directory.json' -InformationAction SilentlyContinue
+
+            $summary.Updated | Should -Be 1
+            @(Get-Content -LiteralPath $script:DirectoryPath -Raw | ConvertFrom-Json).EmployeeId | Should -Be 'E001'
+            Get-ChildItem -LiteralPath $script:ProcessDirectory | Should -BeNullOrEmpty
+        }
+    }
 }
