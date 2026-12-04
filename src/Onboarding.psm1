@@ -267,9 +267,12 @@ function Invoke-Onboarding {
     )
 
     $ErrorActionPreference = 'Stop'
-    $CsvPath = [System.IO.Path]::GetFullPath($CsvPath)
-    $DirectoryPath = [System.IO.Path]::GetFullPath($DirectoryPath)
-    $LogDir = [System.IO.Path]::GetFullPath($LogDir)
+    # Resolve against the PowerShell location, not the process working directory:
+    # Set-Location does not change the latter, so [System.IO.Path]::GetFullPath
+    # would send relative paths to the folder the session started in.
+    $CsvPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($CsvPath)
+    $DirectoryPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($DirectoryPath)
+    $LogDir = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($LogDir)
 
     $logFilePath = Join-Path $LogDir ("onboarding_{0}.log" -f (Get-Date -Format 'yyyyMMdd_HHmmss_fff'))
     $writeToLogFile = Test-OnboardingShouldProcess -Cmdlet $PSCmdlet -Target $logFilePath -Action 'Create timestamped onboarding log'
@@ -458,7 +461,7 @@ function Set-DirectoryEmployeeId {
     )
 
     $ErrorActionPreference = 'Stop'
-    $DirectoryPath = [System.IO.Path]::GetFullPath($DirectoryPath)
+    $DirectoryPath = $PSCmdlet.GetUnresolvedProviderPathFromPSPath($DirectoryPath)
     $directoryUsers = Read-OnboardingDirectory -DirectoryPath $DirectoryPath
     $rows = @(Import-Csv -LiteralPath $MappingCsvPath)
 
