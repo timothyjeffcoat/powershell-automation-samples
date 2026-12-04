@@ -46,7 +46,7 @@
         # Off deliberately: in PSScriptAnalyzer 1.24.0 and 1.25.0 this rule makes
         # Invoke-ScriptAnalyzer intermittently crash (NullReferenceException, or
         # "Get-Command is not recognized") and occasionally hang. Measured locally:
-        # 13 of 45 runs failed with it on, none with it off. Re-enable once these
+        # 14 of 45 runs failed with it on, none with it off. Re-enable once these
         # are fixed in a pinned release:
         #   https://github.com/PowerShell/PSScriptAnalyzer/issues/1708
         #   https://github.com/PowerShell/PSScriptAnalyzer/issues/2205
